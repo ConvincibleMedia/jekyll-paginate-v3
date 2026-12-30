@@ -110,20 +110,27 @@ module Utils
 		raise_invalid_permalink!(value, description, 'it contains whitespace, a control character, a backslash, a query marker, or a fragment marker') if value.match?(INVALID_RESOLVED_PERMALINK_CHARACTERS)
 
 		value.split('/', -1).each do |segment|
-			decoded_segment = fully_decode_permalink_segment(segment, permalink: value, context: description)
-			if %w[. ..].include?(decoded_segment)
-				raise_invalid_permalink!(value, description, "it contains the traversal segment #{decoded_segment.inspect}")
-			end
-			if decoded_segment.include?('/') || decoded_segment.include?('\\')
-				raise_invalid_permalink!(value, description, 'an encoded path separator is not allowed')
-			end
-			if decoded_segment.match?(INVALID_RESOLVED_PERMALINK_CHARACTERS)
-				raise_invalid_permalink!(value, description, 'an encoded unsafe character is not allowed')
-			end
+			validate_permalink_segment!(segment, permalink: value, context: description)
 		end
 
 		value
 	end
+
+	# Validates one decoded permalink segment for traversal segments, encoded
+	# separators, and unsafe characters.
+	def self.validate_permalink_segment!(segment, permalink:, context:)
+		decoded_segment = fully_decode_permalink_segment(segment, permalink: permalink, context: context)
+		if %w[. ..].include?(decoded_segment)
+			raise_invalid_permalink!(permalink, context, "it contains the traversal segment #{decoded_segment.inspect}")
+		end
+		if decoded_segment.include?('/') || decoded_segment.include?('\\')
+			raise_invalid_permalink!(permalink, context, 'an encoded path separator is not allowed')
+		end
+		return unless decoded_segment.match?(INVALID_RESOLVED_PERMALINK_CHARACTERS)
+
+		raise_invalid_permalink!(permalink, context, 'an encoded unsafe character is not allowed')
+	end
+	private_class_method :validate_permalink_segment!
 
 	# Ensures the destination calculated by the generated Jekyll item stays
 	# beneath the configured site destination directory.

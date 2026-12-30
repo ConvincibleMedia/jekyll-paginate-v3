@@ -56,6 +56,28 @@ class Model
 		end
 
 		log("Discovered #{templates.length} pagination template(s).", 'debug')
+		enabled_templates, disabled_templates = select_enabled_templates(templates)
+
+		if enabled_templates.empty?
+			log('Discovered pagination templates, but all resolved to `pagination.enabled: false` after config merge.', 'warn')
+			return build_run_report(processed_templates: 0, generated_template_report: generated_template_report)
+		end
+
+		processed = process_enabled_templates(enabled_templates)
+
+		apply_grouped_set_navigation!
+		log("Skipped #{disabled_templates} discovered template(s) because merged `pagination.enabled` is false.", 'debug') if disabled_templates.positive?
+
+		log("Pagination pipeline complete: processed #{processed} template(s).", 'debug')
+		build_run_report(processed_templates: processed, generated_template_report: generated_template_report)
+	end
+
+	private
+
+	# Partitions discovered templates into enabled and disabled sets after
+	# merging each template's pagination config. Returns
+	# `[enabled_templates, disabled_count]`.
+	def select_enabled_templates(templates)
 		enabled_templates = []
 		disabled_templates = 0
 		templates.each do |template|
@@ -75,11 +97,12 @@ class Model
 			enabled_templates << [template, template_config, template_pagination_source, template_log_lambda]
 		end
 
-		if enabled_templates.empty?
-			log('Discovered pagination templates, but all resolved to `pagination.enabled: false` after config merge.', 'warn')
-			return build_run_report(processed_templates: 0, generated_template_report: generated_template_report)
-		end
+		[enabled_templates, disabled_templates]
+	end
 
+	# Runs the pagination pipeline for each enabled template and returns
+	# the number of templates processed.
+	def process_enabled_templates(enabled_templates)
 		processed = 0
 		enabled_templates.each do |template, template_config, template_pagination_source, template_log_lambda|
 			with_log_lambda(template_log_lambda) do
@@ -95,14 +118,8 @@ class Model
 			processed += 1
 		end
 
-		apply_grouped_set_navigation!
-		log("Skipped #{disabled_templates} discovered template(s) because merged `pagination.enabled` is false.", 'debug') if disabled_templates.positive?
-
-		log("Pagination pipeline complete: processed #{processed} template(s).", 'debug')
-		build_run_report(processed_templates: processed, generated_template_report: generated_template_report)
+		processed
 	end
-
-	private
 
 	# Writes one message through the currently active pagination logger.
 	def log(message, level = 'info')
@@ -204,18 +221,7 @@ class Model
 			entry_candidates = resolve_entry(entry)
 			combined_candidates.concat(entry_candidates)
 
-			entry_templates = entry_candidates.select { |item| template_discovery_state(item) == 'enabled' }.uniq
-			report_entry = {
-				'entry_number' => entry_index + 1,
-				'label' => format_search_entry_label(entry),
-				'templates_found' => entry_templates.length,
-				'paginated_items' => 0,
-				'indexes' => 0
-			}
-			@template_search_reports << report_entry
-			entry_candidates.uniq.each do |candidate|
-				(@template_search_report_lookup[candidate] ||= []) << report_entry
-			end
+			register_search_entry_report(entry, entry_index, entry_candidates)
 		end
 
 		candidates = combined_candidates.uniq
@@ -244,6 +250,23 @@ class Model
 		templates.concat(generated_templates)
 		templates.uniq!
 		apply_implicit_v1_template_fallback(candidates, templates)
+	end
+
+	# Records the search-location report entry for one parsed search entry
+	# and indexes which candidates were found through it.
+	def register_search_entry_report(entry, entry_index, entry_candidates)
+		entry_templates = entry_candidates.select { |item| template_discovery_state(item) == 'enabled' }.uniq
+		report_entry = {
+			'entry_number' => entry_index + 1,
+			'label' => format_search_entry_label(entry),
+			'templates_found' => entry_templates.length,
+			'paginated_items' => 0,
+			'indexes' => 0
+		}
+		@template_search_reports << report_entry
+		entry_candidates.uniq.each do |candidate|
+			(@template_search_report_lookup[candidate] ||= []) << report_entry
+		end
 	end
 
 	# Resets search-location reporting state before template discovery.
@@ -480,18 +503,25 @@ class Model
 		log("Resolved #{resolved.length} unique item(s) before exclusion filters.", 'debug')
 		log_item_path_sample('Resolved item sample before exclusions', resolved)
 
+		apply_item_exclusion_filters!(resolved, include_hidden: include_hidden, excluded_item_keys: excluded_item_keys)
+
+		log("Resolved #{resolved.length} item(s) after exclusion filters.", 'debug')
+		log_item_path_sample('Resolved item sample after exclusions', resolved)
+		resolved
+	end
+
+	# Removes hidden items and explicitly excluded items from a resolved
+	# item list, logging how many items each filter removed.
+	def apply_item_exclusion_filters!(resolved, include_hidden:, excluded_item_keys:)
 		excluded_hidden = include_hidden ? 0 : resolved.count { |item| item['hidden'] }
 		excluded_explicit_items = excluded_item_keys.empty? ? 0 : resolved.count { |item| excluded_item_keys.include?(item_identity_key(item)) }
 
 		resolved.select! { |item| !item['hidden'] } unless include_hidden
 		resolved.select! { |item| !excluded_item_keys.include?(item_identity_key(item)) } unless excluded_item_keys.empty?
 
-		if excluded_hidden.positive? || excluded_explicit_items.positive?
-			log("Excluded hidden=#{excluded_hidden} explicit=#{excluded_explicit_items} from resolved items.", 'debug')
-		end
-		log("Resolved #{resolved.length} item(s) after exclusion filters.", 'debug')
-		log_item_path_sample('Resolved item sample after exclusions', resolved)
-		resolved
+		return unless excluded_hidden.positive? || excluded_explicit_items.positive?
+
+		log("Excluded hidden=#{excluded_hidden} explicit=#{excluded_explicit_items} from resolved items.", 'debug')
 	end
 
 	# Builds stable identity keys for explicit item exclusions.

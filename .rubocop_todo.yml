@@ -252,7 +252,7 @@ Metrics/BlockLength:
 # Offense count: 22
 # Configuration parameters: CountComments, CountAsOne.
 Metrics/ClassLength:
-  Max: 811
+  Max: 814
 
 # Offense count: 78
 # Configuration parameters: AllowedMethods, AllowedPatterns.
@@ -353,6 +353,7 @@ Style/DoubleNegation:
     - 'lib/jekyll-paginate-v3/config/normaliser/site_and_templates.rb'
     - 'lib/jekyll-paginate-v3/pagination/model/group_navigation_and_pages.rb'
     - 'lib/jekyll-paginate-v3/pagination/paginator/trail_reference.rb'
+    - 'lib/jekyll-paginate-v3/templates/builder/index_entries.rb'
     - 'lib/jekyll-paginate-v3/templates/variant_expander.rb'
 
 # Offense count: 2

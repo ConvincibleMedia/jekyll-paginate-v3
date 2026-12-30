@@ -78,32 +78,8 @@ class Filter
 		)
 		return false if mode_flags == :invalid
 
-		entries = []
-		exists_type = nil
-
-		if has_exists
-			exists_definition = normalise_exists_definition(hash_definition['exists'], split: filter_split)
-			return false if exists_definition == false
-
-			exists_type = exists_definition['type']
-			entries << exists_definition
-		end
-
-		if has_match
-			scalar_definition = normalise_local_scalar_definition(hash_definition['match'], split: filter_split, mode_flags: mode_flags)
-			return false if scalar_definition == false
-
-			entries << scalar_definition
-		end
-
-		if has_range
-			range_definition = normalise_local_range_definition(hash_definition, split: filter_split, mode_flags: mode_flags, exists_type: exists_type)
-			return false if range_definition == false
-
-			entries << range_definition
-		end
-
-		return false if entries.empty?
+		entries = build_local_filter_entries(hash_definition, filter_split, mode_flags)
+		return false if entries == false || entries.empty?
 		return entries.first if entries.length == 1
 
 		{
@@ -111,6 +87,36 @@ class Filter
 			'exclude' => [],
 			'join' => 'and'
 		}
+	end
+
+	# Builds the predicate entries implied by one local filter hash.
+	# Returns `false` when any individual predicate is invalid.
+	def build_local_filter_entries(hash_definition, filter_split, mode_flags)
+		entries = []
+
+		if hash_definition.key?('exists')
+			exists_definition = normalise_exists_definition(hash_definition['exists'], split: filter_split)
+			return false if exists_definition == false
+
+			entries << exists_definition
+		end
+
+		if hash_definition.key?('match')
+			scalar_definition = normalise_local_scalar_definition(hash_definition['match'], split: filter_split, mode_flags: mode_flags)
+			return false if scalar_definition == false
+
+			entries << scalar_definition
+		end
+
+		if hash_definition.key?('min') || hash_definition.key?('max')
+			exists_type = entries.empty? ? nil : entries.first['type']
+			range_definition = normalise_local_range_definition(hash_definition, split: filter_split, mode_flags: mode_flags, exists_type: exists_type)
+			return false if range_definition == false
+
+			entries << range_definition
+		end
+
+		entries
 	end
 
 	# Normalises longhand grouped definitions.
@@ -195,31 +201,28 @@ class Filter
 
 	# Normalises one explicit exists predicate.
 	def normalise_exists_definition(raw_exists, split:)
-		if raw_exists == true || raw_exists == false
-			return {
-				'exists' => raw_exists,
-				'type' => nil,
-				'split' => split
-			}
-		end
+		return exists_definition_node(raw_exists, nil, split) if raw_exists == true || raw_exists == false
 
-		type = raw_exists.to_s.strip.downcase
-		type = 'date' if type == 'datetime'
-		type = type == 'true' ? true : type
-		type = false if type == 'false'
-
-		if type == true || type == false
-			return {
-				'exists' => type,
-				'type' => nil,
-				'split' => split
-			}
-		end
-
+		type = normalise_exists_type(raw_exists)
+		return exists_definition_node(type, nil, split) if type == true || type == false
 		return false unless %w[array string boolean int float date].include?(type)
 
+		exists_definition_node(true, type, split)
+	end
+
+	# Canonicalises loose exists type values into a type name or boolean.
+	def normalise_exists_type(raw_exists)
+		type = raw_exists.to_s.strip.downcase
+		type = 'date' if type == 'datetime'
+		type = true if type == 'true'
+		type = false if type == 'false'
+
+		type
+	end
+
+	def exists_definition_node(exists_value, type, split)
 		{
-			'exists' => true,
+			'exists' => exists_value,
 			'type' => type,
 			'split' => split
 		}
@@ -245,139 +248,149 @@ class Filter
 
 	# Normalises scalar match values, including regex literal strings.
 	def normalise_scalar_match_value(value)
-		if value.is_a?(String)
-			parse_scalar(value.strip)
-		elsif value.is_a?(Regexp) || value.is_a?(Integer) || value.is_a?(Float) || value.is_a?(Date) || value.is_a?(DateTime) || value.is_a?(Time)
-			normalise_comparable_scalar(value)
+		return parse_scalar(value.strip) if value.is_a?(String)
+		return normalise_comparable_scalar(value) if comparable_scalar_value?(value)
+
+		false
+	end
+
+	# Detects values that can be normalised into comparable scalars.
+	def comparable_scalar_value?(value)
+		value.is_a?(Regexp) || value.is_a?(Integer) || value.is_a?(Float) || value.is_a?(Date) || value.is_a?(DateTime) || value.is_a?(Time)
+	end
+
+	# Normalises one shared mode token string into scalar/range fragments.
+	def normalise_mode_flags(raw_mode, has_match:, has_min:, has_max:)
+		flags = {
+			'scalar_mode' => nil,
+			'embedded_first_count' => nil,
+			'min_inclusive' => nil,
+			'max_inclusive' => nil
+		}
+
+		mode_tokens = raw_mode.to_s.strip.downcase.split(/\s+/).reject(&:empty?)
+		mode_tokens.each do |token|
+			return :invalid unless apply_mode_token(token, flags, has_match, has_min, has_max)
+		end
+
+		finalise_mode_flags(flags, has_match: has_match, has_min: has_min, has_max: has_max)
+	end
+
+	# Applies one mode token to the accumulated flag state.
+	# Returns false when the token is invalid for the active predicates.
+	def apply_mode_token(token, flags, has_match, has_min, has_max)
+		case token
+		when 'auto', 'strict', 'only', 'first', /\Afirst\(\s*(\d+)\s*\)\z/
+			apply_scalar_mode_token(token, flags, has_match)
+		when 'inclusive', 'exclusive'
+			apply_shared_bound_token(token, flags, has_min, has_max)
+		when /\A(min|max)-(inclusive|exclusive)\z/
+			apply_bound_token(Regexp.last_match(1), Regexp.last_match(2), flags, has_min, has_max)
 		else
 			false
 		end
 	end
 
-	# Normalises one shared mode token string into scalar/range fragments.
-	def normalise_mode_flags(raw_mode, has_match:, has_min:, has_max:)
-		scalar_mode = nil
-		embedded_first_count = nil
-		min_inclusive = nil
-		max_inclusive = nil
+	# Applies scalar-mode tokens (`auto`, `strict`, `only`, `first`, `first(n)`).
+	def apply_scalar_mode_token(token, flags, has_match)
+		return false unless has_match
+		return false unless flags['scalar_mode'].nil?
 
-		mode_tokens = raw_mode.to_s.strip.downcase.split(/\s+/).reject(&:empty?)
-		mode_tokens.each do |token|
-			case token
-			when 'auto', 'strict', 'only'
-				return :invalid unless has_match
-				return :invalid unless scalar_mode.nil?
+		first_match = token.match(/\Afirst\(\s*(\d+)\s*\)\z/)
+		flags['scalar_mode'] = token == 'first' || first_match ? 'first' : token
+		flags['embedded_first_count'] = first_match[1].to_i if first_match
+		true
+	end
 
-				scalar_mode = token
-			when 'first'
-				return :invalid unless has_match
-				return :invalid unless scalar_mode.nil?
+	# Applies shared `inclusive`/`exclusive` tokens to every present bound.
+	def apply_shared_bound_token(token, flags, has_min, has_max)
+		return false unless has_min || has_max
+		return false if (has_min && !flags['min_inclusive'].nil?) || (has_max && !flags['max_inclusive'].nil?)
 
-				scalar_mode = 'first'
-			when /\Afirst\(\s*(\d+)\s*\)\z/
-				return :invalid unless has_match
-				return :invalid unless scalar_mode.nil?
+		inclusive = token == 'inclusive'
+		flags['min_inclusive'] = inclusive if has_min
+		flags['max_inclusive'] = inclusive if has_max
+		true
+	end
 
-				scalar_mode = 'first'
-				embedded_first_count = Regexp.last_match(1).to_i
-			when 'inclusive'
-				return :invalid unless has_min || has_max
-				return :invalid if (has_min && !min_inclusive.nil?) || (has_max && !max_inclusive.nil?)
+	# Applies bound-specific tokens (`min-inclusive`, `max-exclusive`, ...).
+	def apply_bound_token(bound, direction, flags, has_min, has_max)
+		flag_key = "#{bound}_inclusive"
+		bound_present = bound == 'min' ? has_min : has_max
+		return false unless bound_present
+		return false unless flags[flag_key].nil?
 
-				min_inclusive = true if has_min
-				max_inclusive = true if has_max
-			when 'exclusive'
-				return :invalid unless has_min || has_max
-				return :invalid if (has_min && !min_inclusive.nil?) || (has_max && !max_inclusive.nil?)
+		flags[flag_key] = direction == 'inclusive'
+		true
+	end
 
-				min_inclusive = false if has_min
-				max_inclusive = false if has_max
-			when 'min-inclusive'
-				return :invalid unless has_min
-				return :invalid unless min_inclusive.nil?
-
-				min_inclusive = true
-			when 'min-exclusive'
-				return :invalid unless has_min
-				return :invalid unless min_inclusive.nil?
-
-				min_inclusive = false
-			when 'max-inclusive'
-				return :invalid unless has_max
-				return :invalid unless max_inclusive.nil?
-
-				max_inclusive = true
-			when 'max-exclusive'
-				return :invalid unless has_max
-				return :invalid unless max_inclusive.nil?
-
-				max_inclusive = false
-			else
-				return :invalid
-			end
-		end
-
+	# Applies defaults and renders the accumulated flags into the canonical
+	# scalar/first/range shape consumed by filter definitions.
+	def finalise_mode_flags(flags, has_match:, has_min:, has_max:)
+		scalar_mode = flags['scalar_mode']
 		scalar_mode = 'auto' if has_match && scalar_mode.nil?
+
 		first_count = nil
 		if scalar_mode == 'first'
-			first_count = normalise_scalar_first_count(nil, embedded_first_count)
+			first_count = normalise_scalar_first_count(nil, flags['embedded_first_count'])
 			return :invalid if first_count == :invalid
 		end
 
-		if has_min
-			min_inclusive = true if min_inclusive.nil?
-		elsif !min_inclusive.nil?
-			return :invalid
-		end
-
-		if has_max
-			max_inclusive = true if max_inclusive.nil?
-		elsif !max_inclusive.nil?
-			return :invalid
-		end
-
-		range_mode = nil
-		if has_min || has_max
-			range_fragments = []
-			range_fragments << (min_inclusive ? 'min-inclusive' : 'min-exclusive') if has_min
-			range_fragments << (max_inclusive ? 'max-inclusive' : 'max-exclusive') if has_max
-			range_mode = range_fragments.join(' ')
-		end
+		return :invalid unless finalise_bound_flag(flags, 'min_inclusive', has_min)
+		return :invalid unless finalise_bound_flag(flags, 'max_inclusive', has_max)
 
 		{
 			'scalar_mode' => scalar_mode,
 			'first' => first_count,
-			'range_mode' => range_mode
+			'range_mode' => range_mode_text(flags, has_min, has_max)
 		}
+	end
+
+	# Defaults a bound flag to inclusive when the bound exists, or rejects
+	# a set flag when the bound is absent.
+	def finalise_bound_flag(flags, flag_key, bound_present)
+		if bound_present
+			flags[flag_key] = true if flags[flag_key].nil?
+			return true
+		end
+
+		flags[flag_key].nil?
+	end
+
+	# Renders canonical range-mode text from accumulated bound flags.
+	def range_mode_text(flags, has_min, has_max)
+		return nil unless has_min || has_max
+
+		range_fragments = []
+		range_fragments << (flags['min_inclusive'] ? 'min-inclusive' : 'min-exclusive') if has_min
+		range_fragments << (flags['max_inclusive'] ? 'max-inclusive' : 'max-exclusive') if has_max
+		range_fragments.join(' ')
 	end
 
 	# Normalises the `first` count used by `mode: first`.
 	# Defaults to 1 when not supplied.
 	def normalise_scalar_first_count(raw_first, embedded_default = nil)
 		return embedded_default if !embedded_default.nil? && embedded_default.positive?
-
 		return 1 if raw_first.nil?
 
-		if raw_first.is_a?(Integer)
-			return raw_first if raw_first.positive?
-
-			return :invalid
+		case raw_first
+		when Integer
+			raw_first.positive? ? raw_first : :invalid
+		when Float
+			raw_first.positive? && (raw_first % 1).zero? ? raw_first.to_i : :invalid
+		when String
+			normalise_first_count_string(raw_first)
+		else
+			:invalid
 		end
+	end
 
-		if raw_first.is_a?(Float)
-			return raw_first.to_i if raw_first.positive? && (raw_first % 1).zero?
-
-			return :invalid
-		end
-
-		return :invalid unless raw_first.is_a?(String)
-
+	# Normalises a string `first` count token.
+	def normalise_first_count_string(raw_first)
 		stripped = raw_first.strip
 		return :invalid if stripped.empty?
 
-		return stripped.to_i if stripped.match?(/\A\d+\z/) && stripped.to_i.positive?
-
-		:invalid
+		stripped.match?(/\A\d+\z/) && stripped.to_i.positive? ? stripped.to_i : :invalid
 	end
 
 	# Normalises scalar split configuration.
@@ -413,6 +426,19 @@ class Filter
 			'target' => target
 		}
 
+		return false unless assign_range_boundaries(range_hash, hash_definition, target)
+		return false if range_hash['min'].nil? && range_hash['max'].nil?
+
+		both_bounds_set = !range_hash['min'].nil? && !range_hash['max'].nil?
+		return false if both_bounds_set && !coerce_and_order_range_boundaries!(range_hash, target)
+
+		range_hash['mode'] = mode_flags['range_mode']
+
+		range_hash
+	end
+
+	# Parses and stores the configured min/max boundary values.
+	def assign_range_boundaries(range_hash, hash_definition, target)
 		%w[min max].each do |range_key|
 			next unless hash_definition.key?(range_key)
 
@@ -426,40 +452,40 @@ class Filter
 			range_hash[range_key] = parsed_value
 		end
 
-		return false if range_hash['min'].nil? && range_hash['max'].nil?
+		true
+	end
 
-		if !range_hash['min'].nil? && !range_hash['max'].nil?
-			min_value = range_hash['min']
-			max_value = range_hash['max']
+	# Coerces both bounds into comparable types and swaps them when
+	# configured in the wrong order. Returns false on incompatible types.
+	def coerce_and_order_range_boundaries!(range_hash, target)
+		coerced = coerce_range_bound_pair(range_hash['min'], range_hash['max'], target)
+		return false if coerced.nil?
 
-			# Coerce comparable types before we validate ordering.
-			if target == 'length'
-				return false unless numeric?(min_value) && numeric?(max_value)
-
-				min_value = min_value.to_f
-				max_value = max_value.to_f
-			elsif numeric?(min_value) && numeric?(max_value)
-				min_value = min_value.to_f
-				max_value = max_value.to_f
-			elsif date_like?(min_value) && date_like?(max_value)
-				min_value = normalise_comparable_scalar(min_value)
-				max_value = normalise_comparable_scalar(max_value)
-			elsif min_value.class != max_value.class
-				return false
-			end
-
-			if min_value > max_value
-				log_warning("Range filter has min greater than max (#{min_value} > #{max_value}); swapping the bounds.")
-				min_value, max_value = max_value, min_value
-			end
-
-			range_hash['min'] = min_value
-			range_hash['max'] = max_value
+		min_value, max_value = coerced
+		if min_value > max_value
+			log_warning("Range filter has min greater than max (#{min_value} > #{max_value}); swapping the bounds.")
+			min_value, max_value = max_value, min_value
 		end
 
-		range_hash['mode'] = mode_flags['range_mode']
+		range_hash['min'] = min_value
+		range_hash['max'] = max_value
+		true
+	end
 
-		range_hash
+	# Coerces a min/max pair into mutually comparable values, or nil when
+	# the boundary types cannot be compared.
+	def coerce_range_bound_pair(min_value, max_value, target)
+		if target == 'length'
+			return nil unless numeric?(min_value) && numeric?(max_value)
+
+			return [min_value.to_f, max_value.to_f]
+		end
+
+		return [min_value.to_f, max_value.to_f] if numeric?(min_value) && numeric?(max_value)
+		return [normalise_comparable_scalar(min_value), normalise_comparable_scalar(max_value)] if date_like?(min_value) && date_like?(max_value)
+		return nil if min_value.class != max_value.class
+
+		[min_value, max_value]
 	end
 
 	# Parses one numeric-only boundary used for array/string length checks.

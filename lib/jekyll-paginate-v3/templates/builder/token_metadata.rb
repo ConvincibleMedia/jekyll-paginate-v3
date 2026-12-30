@@ -54,18 +54,16 @@ class Builder
 	# Applies v2 legacy token aliases (`:coll`, `:cat`, `:tag`) for
 	# generated title/permalink placeholders.
 	def apply_legacy_token_aliases!(token_map, index_keys)
-		if @compatibility_mode == 'v2'
-			if index_keys.include?('collection')
-				token_map['coll'] = token_map['collection']
-			end
+		return unless @compatibility_mode == 'v2'
 
-			if index_keys.include?('category') || index_keys.include?('categories')
-				token_map['cat'] = token_map['category'] || token_map['categories']
-			end
+		token_map['coll'] = token_map['collection'] if index_keys.include?('collection')
 
-			if index_keys.include?('tag') || index_keys.include?('tags')
-				token_map['tag'] = token_map['tag'] || token_map['tags']
-			end
+		if index_keys.include?('category') || index_keys.include?('categories')
+			token_map['cat'] = token_map['category'] || token_map['categories']
+		end
+
+		if index_keys.include?('tag') || index_keys.include?('tags')
+			token_map['tag'] = token_map['tag'] || token_map['tags']
 		end
 	end
 
@@ -141,29 +139,38 @@ class Builder
 
 		expected_labels.each do |collection_label|
 			next if existing_labels.include?(collection_label)
-			next unless @site.collections.key?(collection_label)
-			next unless @site.collections[collection_label].docs.empty?
+			next unless empty_collection?(collection_label)
 
-			entries << {
-				'filters' => { 'collection' => collection_label },
-				'values' => { 'collection' => collection_label },
-				'token_values' => {},
-				'levels' => [
-					{
-						'key' => 'collection',
-						'order' => entries.length + 1,
-						'start' => collection_label,
-						'end' => nil,
-						'other' => false,
-						'range' => false
-					}
-				]
-			}
+			entries << empty_collection_entry(collection_label, entries.length + 1)
 			added += 1
 		end
 
 		@log_lambda.call("Added #{added} empty collection index entry/entries.", 'debug') if added.positive?
 		entries
+	end
+
+	# Indicates whether the named collection exists and has no documents.
+	def empty_collection?(collection_label)
+		@site.collections.key?(collection_label) && @site.collections[collection_label].docs.empty?
+	end
+
+	# Builds one synthetic index entry for an empty collection.
+	def empty_collection_entry(collection_label, order)
+		{
+			'filters' => { 'collection' => collection_label },
+			'values' => { 'collection' => collection_label },
+			'token_values' => {},
+			'levels' => [
+				{
+					'key' => 'collection',
+					'order' => order,
+					'start' => collection_label,
+					'end' => nil,
+					'other' => false,
+					'range' => false
+				}
+			]
+		}
 	end
 
 	# Determines which collections are targeted by an `items` search definition.

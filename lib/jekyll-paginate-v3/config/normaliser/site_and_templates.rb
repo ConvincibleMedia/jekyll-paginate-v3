@@ -15,6 +15,16 @@ class Normaliser
 		def normalise_site_pagination_source(raw_pagination)
 			source = Utils.deep_copy(Utils.safe_hash(raw_pagination))
 
+			merge_site_syntax_aliases!(source)
+			promote_nested_template_settings!(source)
+
+			LEGACY_SITE_KEY_ALIASES.each { |legacy_key| source.delete(legacy_key) }
+
+			source
+		end
+
+		# Folds legacy root-level syntax keys into `pagination.syntax`.
+		def merge_site_syntax_aliases!(source)
 			syntax = Utils.safe_hash(source['syntax'])
 			syntax['split'] = source['split'] if source.key?('split') && !syntax.key?('split')
 			syntax['separator'] = source['separator'] if source.key?('separator') && !syntax.key?('separator')
@@ -22,7 +32,11 @@ class Normaliser
 				syntax['separator'] = source['nested_key_separator']
 			end
 			source['syntax'] = syntax unless syntax.empty?
+		end
 
+		# Hoists template settings nested under `pagination.templates` to the
+		# site level without overriding explicit root values.
+		def promote_nested_template_settings!(source)
 			templates = Utils.safe_hash(source['templates'])
 			templates.delete('defaults')
 
@@ -36,10 +50,6 @@ class Normaliser
 			template_setting_keys.each { |key| templates.delete(key) }
 			legacy_template_alias_keys.each { |key| templates.delete(key) }
 			source['templates'] = templates unless templates.empty?
-
-			LEGACY_SITE_KEY_ALIASES.each { |legacy_key| source.delete(legacy_key) }
-
-			source
 		end
 
 		# Purpose: Normalises site common into canonical form.
@@ -144,17 +154,24 @@ class Normaliser
 				keywords[key] = defaults[key] if keywords[key].empty?
 			end
 
-			invalid_keywords = keywords.select { |_, value| !value.match?(/\A[a-z]+\z/) }
-			unless invalid_keywords.empty?
-				raise ArgumentError, "pagination.keywords values must match [a-z]+. Invalid entries: #{invalid_keywords.map { |key, value| "#{key}=#{value}" }.join(', ')}."
-			end
-
-			duplicate_values = keywords.values.group_by { |value| value }.select { |_, values| values.length > 1 }.keys
-			unless duplicate_values.empty?
-				raise ArgumentError, "pagination.keywords values must be unique. Duplicates: #{duplicate_values.join(', ')}."
-			end
+			validate_keyword_format!(keywords)
+			validate_keyword_uniqueness!(keywords)
 
 			keywords
+		end
+
+		def validate_keyword_format!(keywords)
+			invalid_keywords = keywords.select { |_, value| !value.match?(/\A[a-z]+\z/) }
+			return if invalid_keywords.empty?
+
+			raise ArgumentError, "pagination.keywords values must match [a-z]+. Invalid entries: #{invalid_keywords.map { |key, value| "#{key}=#{value}" }.join(', ')}."
+		end
+
+		def validate_keyword_uniqueness!(keywords)
+			duplicate_values = keywords.values.group_by { |value| value }.select { |_, values| values.length > 1 }.keys
+			return if duplicate_values.empty?
+
+			raise ArgumentError, "pagination.keywords values must be unique. Duplicates: #{duplicate_values.join(', ')}."
 		end
 
 		# Purpose: Normalises equivalents into canonical form.
@@ -164,24 +181,26 @@ class Normaliser
 		def normalise_equivalents(raw_equivalents, split_delimiter)
 			return false if raw_equivalents == false
 
-			groups = if raw_equivalents.is_a?(Array)
-							raw_equivalents
-						elsif raw_equivalents.nil?
-							[]
-						else
-							[raw_equivalents]
-						end
+			groups = equivalent_group_list(raw_equivalents)
 			return Utils.deep_copy(DEFAULTS['equivalents']) if groups.empty?
 
 			groups.map do |group|
-				entries = if group.is_a?(Array)
-								group.flat_map { |entry| Utils.delimited_array(entry, delimiter: split_delimiter) }
-							else
-								Utils.delimited_array(group, delimiter: split_delimiter)
-							end
-
+				entries = equivalent_group_entries(group, split_delimiter)
 				entries.map { |entry| entry.to_s.strip }.reject(&:empty?).uniq
 			end.reject { |group| group.length < 2 }
+		end
+
+		def equivalent_group_list(raw_equivalents)
+			return raw_equivalents if raw_equivalents.is_a?(Array)
+			return [] if raw_equivalents.nil?
+
+			[raw_equivalents]
+		end
+
+		def equivalent_group_entries(group, split_delimiter)
+			return Utils.delimited_array(group, delimiter: split_delimiter) unless group.is_a?(Array)
+
+			group.flat_map { |entry| Utils.delimited_array(entry, delimiter: split_delimiter) }
 		end
 
 		# Purpose: Normalises templates into canonical form.
@@ -197,18 +216,21 @@ class Normaliser
 			# Default to the currently configured site-pages keyword so changing it
 			# does not make the default location collide with a collection label.
 			source['location'] = keywords['pages'] if source['location'].nil? || source['location'].to_s.strip.empty?
-			source['generate'] = if source['generate'].is_a?(Array)
-										source['generate'].map { |entry| normalise_generated_template_definition(entry) }
-									elsif source['generate'].is_a?(Hash)
-										[normalise_generated_template_definition(source['generate'])]
-									else
-										[]
-									end
+			source['generate'] = normalise_generate_definitions(source['generate'])
 
 			template_setting_keys.each { |key| source.delete(key) }
 			legacy_template_alias_keys.each { |key| source.delete(key) }
 
 			source
+		end
+
+		# Normalises the `templates.generate` list into canonical definition
+		# hashes, accepting a single hash, an array, or nothing.
+		def normalise_generate_definitions(raw_generate)
+			return raw_generate.map { |entry| normalise_generated_template_definition(entry) } if raw_generate.is_a?(Array)
+			return [normalise_generated_template_definition(raw_generate)] if raw_generate.is_a?(Hash)
+
+			[]
 		end
 
 		# Validates settings that generated templates otherwise would not
@@ -407,10 +429,9 @@ class Normaliser
 		# Params: `raw_items`.
 		# Returns: a value consumed by the next pipeline step.
 		def normalise_items_value(raw_items)
-			return nil if raw_items.nil?
-			return nil if raw_items.is_a?(Hash) && raw_items.empty?
-			return nil if raw_items.is_a?(Array) && raw_items.empty?
-			return raw_items if raw_items.is_a?(Hash) || raw_items.is_a?(Array)
+			if raw_items.is_a?(Hash) || raw_items.is_a?(Array)
+				return raw_items.empty? ? nil : raw_items
+			end
 
 			value = raw_items.to_s.strip
 			value.empty? ? nil : value
@@ -511,27 +532,28 @@ class Normaliser
 		def normalise_group_entries(raw_group, split_delimiter:)
 			return [] if raw_group.nil? || raw_group == false
 
-			raw_entries = if raw_group.is_a?(Array)
-								raw_group.flatten.compact
-							elsif raw_group.is_a?(String)
-								Utils.delimited_array(raw_group, delimiter: split_delimiter)
-							elsif raw_group.is_a?(Hash)
-								[raw_group]
-							else
-								[raw_group]
-							end
-
-			entries = raw_entries.map do |raw_entry|
+			entries = raw_group_entry_list(raw_group, split_delimiter).map do |raw_entry|
 				normalise_group_entry(raw_entry)
 			end.compact
 
-			keys = entries.map { |entry| entry['on'].to_s }
-			duplicate_keys = keys.group_by(&:itself).select { |_, matches| matches.length > 1 }.keys
-			unless duplicate_keys.empty?
-				raise ArgumentError, "Duplicate pagination group key(s): #{duplicate_keys.sort.join(', ')}. Each `group.on` key must be unique."
-			end
+			validate_unique_group_keys!(entries)
 
 			entries
+		end
+
+		def raw_group_entry_list(raw_group, split_delimiter)
+			return raw_group.flatten.compact if raw_group.is_a?(Array)
+			return Utils.delimited_array(raw_group, delimiter: split_delimiter) if raw_group.is_a?(String)
+
+			[raw_group]
+		end
+
+		def validate_unique_group_keys!(entries)
+			keys = entries.map { |entry| entry['on'].to_s }
+			duplicate_keys = keys.group_by(&:itself).select { |_, matches| matches.length > 1 }.keys
+			return if duplicate_keys.empty?
+
+			raise ArgumentError, "Duplicate pagination group key(s): #{duplicate_keys.sort.join(', ')}. Each `group.on` key must be unique."
 		end
 
 		# Normalises legacy `index` + `group` + `filter` config into modern
@@ -546,59 +568,68 @@ class Normaliser
 
 			legacy_index_keys.map do |index_key|
 				entry = { 'on' => index_key }
-				legacy_size = if legacy_group_hash.empty?
-									legacy_group
-								elsif legacy_group_hash.key?(index_key)
-									legacy_group_hash[index_key]
-								elsif legacy_index_keys.length == 1
-									legacy_group
-								end
+				legacy_size = legacy_group_size_for(index_key, legacy_group, legacy_group_hash, legacy_index_keys.length)
 				entry['size'] = legacy_size if present_config_value?(legacy_size) && legacy_size != false
 				entry['filter'] = legacy_filter if present_config_value?(legacy_filter)
 				entry
 			end
 		end
 
+		# Resolves the legacy group `size`/`bunch` value that applies to one
+		# index key, honouring per-key hash entries and single-key fallback.
+		def legacy_group_size_for(index_key, legacy_group, legacy_group_hash, index_key_count)
+			return legacy_group if legacy_group_hash.empty?
+			return legacy_group_hash[index_key] if legacy_group_hash.key?(index_key)
+
+			legacy_group if index_key_count == 1
+		end
+
 		# Normalises one grouping entry.
 		def normalise_group_entry(raw_entry)
-			if raw_entry.is_a?(Hash)
-				hash_entry = Utils.safe_hash(raw_entry)
-				return nil if hash_entry.empty?
-
-				if hash_entry.key?('on')
-					on_key = hash_entry['on'].to_s.strip
-					return nil if on_key.empty?
-
-					normalised = { 'on' => on_key }
-					raw_size = if hash_entry.key?('size')
-									hash_entry['size']
-								elsif hash_entry.key?('bunch')
-									hash_entry['bunch']
-								elsif hash_entry.key?('group')
-									hash_entry['group']
-								end
-					normalised['size'] = raw_size if present_config_value?(raw_size)
-					normalised['filter'] = hash_entry['filter'] if hash_entry.key?('filter')
-					return normalised
-				end
-
-				if hash_entry.length == 1
-					on_key = hash_entry.keys.first.to_s.strip
-					return nil if on_key.empty?
-
-					return {
-						'on' => on_key,
-						'size' => hash_entry.values.first
-					}
-				end
-
-				return nil
-			end
+			return normalise_group_hash_entry(raw_entry) if raw_entry.is_a?(Hash)
 
 			on_key = raw_entry.to_s.strip
 			return nil if on_key.empty?
 
 			{ 'on' => on_key }
+		end
+
+		# Normalises a hash-form grouping entry, either `{ on: ... }` or the
+		# single-pair `{ key => size }` shorthand.
+		def normalise_group_hash_entry(raw_entry)
+			hash_entry = Utils.safe_hash(raw_entry)
+			return nil if hash_entry.empty?
+			return normalise_group_on_entry(hash_entry) if hash_entry.key?('on')
+			return nil unless hash_entry.length == 1
+
+			on_key = hash_entry.keys.first.to_s.strip
+			return nil if on_key.empty?
+
+			{
+				'on' => on_key,
+				'size' => hash_entry.values.first
+			}
+		end
+
+		# Normalises a `{ on: ... }` grouping entry including optional
+		# size and filter keys.
+		def normalise_group_on_entry(hash_entry)
+			on_key = hash_entry['on'].to_s.strip
+			return nil if on_key.empty?
+
+			normalised = { 'on' => on_key }
+			raw_size = group_size_alias_value(hash_entry)
+			normalised['size'] = raw_size if present_config_value?(raw_size)
+			normalised['filter'] = hash_entry['filter'] if hash_entry.key?('filter')
+			normalised
+		end
+
+		# Returns the first present size alias (`size`, `bunch`, `group`).
+		def group_size_alias_value(hash_entry)
+			%w[size bunch group].each do |key|
+				return hash_entry[key] if hash_entry.key?(key)
+			end
+			nil
 		end
 
 		# Normalises slugify config into the route-key policy shared by grouping

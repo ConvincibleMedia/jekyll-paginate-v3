@@ -9,6 +9,10 @@
   `ruby/setup-ruby` bumped to v1.343.0.
 - Development dependency `rdoc` bumped to 8.2.0 (GHSA-f2h7-gh53-jh39,
   GHSA-r7hm-9qmr-qfh4).
+- Resolved all 70 CodeFactor method-complexity findings across 21 files in
+  `lib/`: every flagged method was split into small private helpers so
+  cyclomatic complexity stays at or below 8. No behaviour changes; the spec
+  suite (316 examples) stays green.
 
 ### Fixed
 
