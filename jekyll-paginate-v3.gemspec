@@ -34,7 +34,7 @@ Gem::Specification.new do |spec|
 	spec.files = Dir['lib/**/*.rb'] + %w[readme.md changelog.md COPYING COPYING.LESSER]
 	spec.require_paths = ['lib']
 
-	spec.required_ruby_version = '>= 2.4.4'
+	spec.required_ruby_version = '>= 3.3.0'
 
 	# Jekyll 3.8.x is unsupportable: it requires kramdown ~> 1.14 while the
 	# current GFM parser and modern tooling need kramdown ~> 2.0, and it

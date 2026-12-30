@@ -40,8 +40,11 @@ jobs:
             .github/**/*.md
 
   test:
-    name: RSpec + coverage (Jekyll ${{ matrix.jekyll-version }})
+    name: RSpec + coverage (Jekyll ${{ matrix.jekyll-version }}, Ruby ${{ matrix.ruby-version }})
     runs-on: ubuntu-latest
+    # Ruby 4.x legs are informational only — failures there surface breakage
+    # early but do not block merges.
+    continue-on-error: ${{ matrix.experimental }}
     permissions:
       contents: read
       id-token: write # codecov tokenless OIDC upload
@@ -51,6 +54,24 @@ jobs:
         # Jekyll 3.8.x cannot be tested: it requires kramdown ~> 1.14,
         # which conflicts with kramdown-parser-gfm (~> 2.0).
         jekyll-version: ['~> 3.9.0', '~> 4.0']
+        # Supported Ruby line; the gemspec floor is 3.3, and
+        # .ruby-version stays the development pin.
+        ruby-version: ['3.4']
+        experimental: [false]
+        include:
+          # Upcoming Rubies — informational, non-blocking.
+          - jekyll-version: '~> 3.9.0'
+            ruby-version: '4.0'
+            experimental: true
+          - jekyll-version: '~> 4.0'
+            ruby-version: '4.0'
+            experimental: true
+          - jekyll-version: '~> 3.9.0'
+            ruby-version: '4.1'
+            experimental: true
+          - jekyll-version: '~> 4.0'
+            ruby-version: '4.1'
+            experimental: true
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -72,7 +93,7 @@ jobs:
         uses: ruby/setup-ruby@be3c7df29b3349ec6bcfc6b4792f1cf9f5237d18 # v1.343.0
         with:
           bundler-cache: true
-          ruby-version: .ruby-version
+          ruby-version: ${{ matrix.ruby-version }}
 
       - name: Run specs
         run: bundle exec rspec
@@ -80,7 +101,7 @@ jobs:
           CI: "true"
 
       - name: Upload coverage to Codecov
-        if: matrix.jekyll-version == '~> 4.0'
+        if: matrix.jekyll-version == '~> 4.0' && matrix.ruby-version == '3.4'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: ./coverage/coverage.xml
@@ -89,7 +110,7 @@ jobs:
           fail_ci_if_error: false
 
       - name: SonarQube Cloud scan
-        if: matrix.jekyll-version == '~> 4.0'
+        if: matrix.jekyll-version == '~> 4.0' && matrix.ruby-version == '3.4'
         uses: SonarSource/sonarqube-scan-action@e805d875275f728fac1885b413934be6d7c63f65 # v8.4.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

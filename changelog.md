@@ -13,6 +13,9 @@
   `lib/`: every flagged method was split into small private helpers so
   cyclomatic complexity stays at or below 8. No behaviour changes; the spec
   suite (316 examples) stays green.
+- **Breaking change**: minimum Ruby version raised from 2.4.4 to 3.3.0. The
+  CI matrix tests Ruby 3.4 against each Jekyll leg, with informational
+  non-blocking legs on Ruby 4.0 and 4.1.
 
 ### Fixed
 

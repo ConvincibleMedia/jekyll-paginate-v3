@@ -555,7 +555,7 @@ JEKYLL_VERSION='~> 3.9.0' bundle update jekyll
 JEKYLL_VERSION='~> 3.9.0' bundle exec rspec
 ```
 
-Jekyll 3.9.x and 4.x are tested on CI. Jekyll 3.8.x is not supported: it requires `kramdown ~> 1.14`, which conflicts with `kramdown-parser-gfm` (`kramdown ~> 2.0`).
+Jekyll 3.9.x and 4.x are tested on CI against Ruby 3.4 (the gem requires Ruby >= 3.3); Ruby 4.0 and 4.1 legs run as informational, non-blocking jobs to surface upcoming breakage early. Jekyll 3.8.x is not supported: it requires `kramdown ~> 1.14`, which conflicts with `kramdown-parser-gfm` (`kramdown ~> 2.0`).
 
 ## Notes
 
