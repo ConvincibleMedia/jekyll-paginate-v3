@@ -129,35 +129,38 @@ class VariantExpander
 		groups_for_entry(items, key, entry_spec).each_with_index do |group, group_index|
 			next if group['token'].nil? || group['token'].empty?
 
-			next_filters = active_filters.merge(key => group['filter_value'])
-			next_values = active_values.merge(key => group['display_name'])
-			next_token_values = Utils.deep_copy(active_token_values)
-			if group['token_values'].is_a?(Hash) && !group['token_values'].empty?
-				next_token_values[key] = Utils.deep_copy(group['token_values'])
-			end
-
-			level_info = {
-				'key' => key,
-				'raw_available' => group.key?('raw_available') ? !!group['raw_available'] : true,
-				'order' => group['order'].to_i.positive? ? group['order'].to_i : (group_index + 1),
-				'start' => group.key?('start') ? group['start'] : group['display_name'],
-				'end' => group['end'],
-				'other' => !!group['other'],
-				'range' => !!group['range']
-			}
-			next_levels = active_levels + [level_info]
-
+			next_state = entry_group_state(group, key, group_index, active_filters, active_values, active_token_values, active_levels)
 			recurse_build_entries(
 				group['items'],
 				group_entries,
 				depth + 1,
-				next_filters,
-				next_values,
-				next_token_values,
-				next_levels,
+				*next_state,
 				entries
 			)
 		end
+	end
+
+	# Computes the accumulated filter/value/token/level state for one group
+	# at the current recursion depth.
+	def entry_group_state(group, key, group_index, active_filters, active_values, active_token_values, active_levels)
+		next_filters = active_filters.merge(key => group['filter_value'])
+		next_values = active_values.merge(key => group['display_name'])
+		next_token_values = Utils.deep_copy(active_token_values)
+		if group['token_values'].is_a?(Hash) && !group['token_values'].empty?
+			next_token_values[key] = Utils.deep_copy(group['token_values'])
+		end
+
+		level_info = {
+			'key' => key,
+			'raw_available' => group.key?('raw_available') ? !!group['raw_available'] : true,
+			'order' => group['order'].to_i.positive? ? group['order'].to_i : (group_index + 1),
+			'start' => group.key?('start') ? group['start'] : group['display_name'],
+			'end' => group['end'],
+			'other' => !!group['other'],
+			'range' => !!group['range']
+		}
+
+		[next_filters, next_values, next_token_values, active_levels + [level_info]]
 	end
 
 	# Resolves grouping for one entry from grouped ranges or unique values.
@@ -236,24 +239,8 @@ class VariantExpander
 		slugify_config = Utils.safe_hash(@active_template_config['slugify'])
 
 		items.each do |item|
-			values = values_for_key(item, key)
-			values.each do |value|
-				token = slugify_value(value, slugify_config: slugify_config)
-				next if token.empty?
-
-				group = grouped[token]
-				if group.nil?
-					group = {
-						'token' => token,
-						'display_name' => value,
-						'raw_values' => [],
-						'items' => []
-					}
-					grouped[token] = group
-				end
-
-				group['raw_values'] << value unless group['raw_values'].include?(value)
-				group['items'] << item
+			values_for_key(item, key).each do |value|
+				accumulate_group_value(grouped, item, value, slugify_config)
 			end
 		end
 
@@ -268,6 +255,21 @@ class VariantExpander
 		end.sort_by { |group| group['token'] }
 	end
 
+	# Accumulates one item value into the token-keyed group buckets.
+	def accumulate_group_value(grouped, item, value, slugify_config)
+		token = slugify_value(value, slugify_config: slugify_config)
+		return if token.empty?
+
+		grouped[token] ||= {
+			'token' => token,
+			'display_name' => value,
+			'raw_values' => [],
+			'items' => []
+		}
+		grouped[token]['raw_values'] << value unless grouped[token]['raw_values'].include?(value)
+		grouped[token]['items'] << item
+	end
+
 	# Extracts scalar values for one key, including nested/equivalent keys.
 	def values_for_key(item, key)
 		data = item.respond_to?(:data) && item.data.is_a?(Hash) ? item.data.dup : {}
@@ -275,11 +277,7 @@ class VariantExpander
 		data['collection'] = collection_label unless collection_label.nil?
 
 		values = Utils.scalar_values(@active_frontmatter_path.traverse(data, key)).flat_map do |value|
-			if value.is_a?(String)
-				@active_string_array.interpret(value, split: 0, flatten: true)
-			else
-				[value]
-			end
+			value.is_a?(String) ? @active_string_array.interpret(value, split: 0, flatten: true) : [value]
 		end
 
 		values.map { |value| value.to_s.strip }.reject(&:empty?).uniq
@@ -312,79 +310,91 @@ class VariantExpander
 					reset_template_from_snapshot!(variant_template, base_template_snapshot)
 					apply_layout_override!(variant_template, layout_name)
 
-					variant_config = Utils.deep_copy(layout_state['config'])
-					token_maps = build_token_maps(
-						entry,
-						slugify_config: Utils.safe_hash(variant_config['slugify']),
-						compatibility_mode: variant_config['compatibility']
-					)
-					group_placeholder_values = build_group_placeholder_values(entry, token_maps)
-					route_base = resolved_source_template_route(group_placeholder_values)
-
-					grouped_permalink = grouped_permalink_state(variant_template, variant_config, entry)
-					grouped_template_permalink = if grouped_permalink.nil?
-														nil
-													else
-														resolve_group_placeholders(
-															grouped_permalink['template_permalink'],
-												group_placeholder_values,
-												default_representation: :slugify,
-												context: 'grouped template permalink',
-												allowed_filters: permalink_placeholder_filters(group_placeholder_values.keys)
-											)
-													end
-					apply_token_overrides_to_template!(
-						variant_template,
-						group_placeholder_values,
-						grouped_template_permalink: grouped_template_permalink
-					)
-					apply_group_metadata_to_template!(
-						variant_template,
-						entry,
-						layout_name,
-						token_maps,
-						compatibility_mode: variant_config['compatibility']
-					)
-
-					variant_config['filters'] = Utils.deep_copy(variant_config['filters']).merge(entry['filters'])
-					unless grouped_permalink.nil?
-						variant_config['permalink'] = grouped_permalink['page2_permalink'].to_s
-						variant_config['page_templates'] = apply_grouped_page2_permalink_template(
-							variant_config['page_templates'],
-							variant_config['permalink']
-						)
-					end
-					bind_variant_config_placeholders!(variant_config, group_placeholder_values)
-					variant_config['_sort_instructions'] = Query::Sorter.parse(
-						variant_config['sort'],
-						split_delimiter: @active_split_delimiter,
-						nested_separator: @active_nested_separator,
-						group_keys: group_keys,
-						group_values: group_placeholder_values,
-						structural: true,
-						context: "sort for template '#{Utils.relative_item_path(@template)}'"
-					)
-					variant_config['group'] = []
-					variant_config['layouts'] = []
-
-					apply_variant_pagination_payload!(variant_template, variant_config)
-					route_path = variant_route_path(
-						route_base,
-						base_template_permalink(variant_template),
-						compatibility_mode: variant_config['compatibility']
-					)
-
-					variants << {
-						'template' => variant_template,
-						'config' => variant_config,
-						'route_base' => route_base,
-						'route_path' => route_path
-					}
+					variants << build_entry_variant(variant_template, entry, layout_state['config'], layout_name, group_keys)
 				end
 			end
 		end
 
 		variants
+	end
+
+	# Builds one grouped-entry variant: resolves group placeholders on the
+	# cloned template, binds the variant config, and returns the payload.
+	def build_entry_variant(variant_template, entry, layout_config, layout_name, group_keys)
+		variant_config = Utils.deep_copy(layout_config)
+		token_maps = build_token_maps(
+			entry,
+			slugify_config: Utils.safe_hash(variant_config['slugify']),
+			compatibility_mode: variant_config['compatibility']
+		)
+		group_placeholder_values = build_group_placeholder_values(entry, token_maps)
+		route_base = resolved_source_template_route(group_placeholder_values)
+
+		grouped_permalink = grouped_permalink_state(variant_template, variant_config, entry)
+		apply_token_overrides_to_template!(
+			variant_template,
+			group_placeholder_values,
+			grouped_template_permalink: resolved_grouped_template_permalink(grouped_permalink, group_placeholder_values)
+		)
+		apply_group_metadata_to_template!(
+			variant_template,
+			entry,
+			layout_name,
+			token_maps,
+			compatibility_mode: variant_config['compatibility']
+		)
+
+		finalise_variant_config!(variant_config, entry, grouped_permalink, group_placeholder_values, group_keys)
+		apply_variant_pagination_payload!(variant_template, variant_config)
+
+		{
+			'template' => variant_template,
+			'config' => variant_config,
+			'route_base' => route_base,
+			'route_path' => variant_route_path(
+				route_base,
+				base_template_permalink(variant_template),
+				compatibility_mode: variant_config['compatibility']
+			)
+		}
+	end
+
+	# Resolves grouped placeholders in the grouped template permalink part.
+	def resolved_grouped_template_permalink(grouped_permalink, group_placeholder_values)
+		return nil if grouped_permalink.nil?
+
+		resolve_group_placeholders(
+			grouped_permalink['template_permalink'],
+			group_placeholder_values,
+			default_representation: :slugify,
+			context: 'grouped template permalink',
+			allowed_filters: permalink_placeholder_filters(group_placeholder_values.keys)
+		)
+	end
+
+	# Mutates variant config with entry filters, grouped page2 permalink,
+	# bound placeholders, and parsed sort instructions.
+	def finalise_variant_config!(variant_config, entry, grouped_permalink, group_placeholder_values, group_keys)
+		variant_config['filters'] = Utils.deep_copy(variant_config['filters']).merge(entry['filters'])
+		unless grouped_permalink.nil?
+			variant_config['permalink'] = grouped_permalink['page2_permalink'].to_s
+			variant_config['page_templates'] = apply_grouped_page2_permalink_template(
+				variant_config['page_templates'],
+				variant_config['permalink']
+			)
+		end
+		bind_variant_config_placeholders!(variant_config, group_placeholder_values)
+		variant_config['_sort_instructions'] = Query::Sorter.parse(
+			variant_config['sort'],
+			split_delimiter: @active_split_delimiter,
+			nested_separator: @active_nested_separator,
+			group_keys: group_keys,
+			group_values: group_placeholder_values,
+			structural: true,
+			context: "sort for template '#{Utils.relative_item_path(@template)}'"
+		)
+		variant_config['group'] = []
+		variant_config['layouts'] = []
 	end
 
 	# Validates every placeholder-bearing scalar before item-dependent group
@@ -412,6 +422,14 @@ class VariantExpander
 			context: 'pagination permalink',
 			allowed_filters: permalink_filters
 		)
+		validate_permalink_parts!(permalink, group_keys, presentation_group_keys, permalink_filters, config)
+		validate_page_template_permalink_fragments!(config)
+		validate_template_source_placeholders!(presentation_group_keys, permalink_filters)
+	end
+
+	# Validates the pagination permalink parts against the grouped/ungrouped
+	# placeholder contract.
+	def validate_permalink_parts!(permalink, group_keys, presentation_group_keys, permalink_filters, config)
 		first_part, second_part = split_grouped_permalink_definition(permalink)
 		if group_keys.empty?
 			validate_placeholder_scalar!(permalink, %w[num max], 'pagination permalink')
@@ -425,19 +443,21 @@ class VariantExpander
 			validate_relative_permalink_fragment!(first_part, 'grouped template permalink', config)
 			validate_relative_permalink_fragment!(second_part, 'grouped page permalink', config)
 		end
-		validate_page_template_permalink_fragments!(config)
+	end
 
+	# Validates placeholders in the source template's own frontmatter/content.
+	def validate_template_source_placeholders!(presentation_group_keys, permalink_filters)
 		data = Utils.safe_hash(@template.data)
 		validate_placeholder_scalar!(data['title'], presentation_group_keys, 'grouped template title') if data['title'].is_a?(String)
 		validate_placeholder_scalar!(data['permalink'], presentation_group_keys, 'grouped template permalink', allowed_filters: permalink_filters) if data['permalink'].is_a?(String)
-		if @template.respond_to?(:content)
-			Utils.placeholder_template(
-				@template.content.to_s,
-				allowed: presentation_group_keys,
-				context: 'grouped template content',
-				unknown: Support::PlaceholderTemplate::UNKNOWN_PRESERVE
-			)
-		end
+		return unless @template.respond_to?(:content)
+
+		Utils.placeholder_template(
+			@template.content.to_s,
+			allowed: presentation_group_keys,
+			context: 'grouped template content',
+			unknown: Support::PlaceholderTemplate::UNKNOWN_PRESERVE
+		)
 	end
 
 	# Validates public page-template permalink overrides through the same native
@@ -583,11 +603,7 @@ class VariantExpander
 		keys = group_keys.map(&:to_s).reject(&:empty?).uniq
 		return { 'keys' => [], 'style' => nil } if keys.empty?
 
-		token_to_key = keys.each_with_object({}) { |key, map| map[key] = key }
-		if compatibility_mode == 'v2'
-			token_to_key['cat'] = 'category' if keys.include?('category')
-			token_to_key['coll'] = 'collection' if keys.include?('collection')
-		end
+		token_to_key = placeholder_token_map(keys, compatibility_mode)
 
 		allowed = token_to_key.keys + %w[num max]
 		parsed = Utils.placeholder_template(
@@ -601,6 +617,16 @@ class VariantExpander
 			'keys' => matched_keys,
 			'style' => parsed.style
 		}
+	end
+
+	# Maps placeholder token names to group keys, including v2 legacy aliases.
+	def placeholder_token_map(keys, compatibility_mode)
+		token_to_key = keys.each_with_object({}) { |key, map| map[key] = key }
+		if compatibility_mode == 'v2'
+			token_to_key['cat'] = 'category' if keys.include?('category')
+			token_to_key['coll'] = 'collection' if keys.include?('collection')
+		end
+		token_to_key
 	end
 
 	# Joins two permalink fragments with exactly one slash separator.
@@ -826,15 +852,11 @@ class VariantExpander
 	def apply_legacy_token_aliases!(token_map, compatibility_mode:)
 		return unless compatibility_mode == 'v2'
 
-		if token_map.key?('collection')
-			token_map['coll'] = token_map['collection']
-		end
+		token_map['coll'] = token_map['collection'] if token_map.key?('collection')
 		if token_map.key?('category') || token_map.key?('categories')
 			token_map['cat'] = token_map['category'] || token_map['categories']
 		end
-		if token_map.key?('tag') || token_map.key?('tags')
-			token_map['tag'] = token_map['tag'] || token_map['tags']
-		end
+		token_map['tag'] = token_map['tag'] || token_map['tags'] if token_map.key?('tag') || token_map.key?('tags')
 	end
 
 	# Builds grouped navigation metadata payloads for each group depth.

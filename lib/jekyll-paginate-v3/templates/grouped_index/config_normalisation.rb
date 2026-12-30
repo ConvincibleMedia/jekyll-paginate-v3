@@ -13,18 +13,8 @@ class GroupedIndex
 	private
 	
 	def normalise_numeric_group_config
-		if @raw_group.is_a?(Integer) || @raw_group.is_a?(Float) || (@raw_group.is_a?(String) && numeric_string?(@raw_group))
-			step_value = parse_positive_numeric(@raw_group, name: 'group')
-			return {
-				'start' => 0.0,
-				'step_pattern' => [step_value],
-				'grow' => 1.0,
-				'min_step' => nil,
-				'max_step' => nil,
-				'empty' => false,
-				'total' => nil
-			}
-		end
+		scalar_group = numeric_scalar_group_config
+		return scalar_group unless scalar_group.nil?
 
 		hash_group = Utils.safe_hash(@raw_group)
 		if hash_group.empty?
@@ -43,16 +33,31 @@ class GroupedIndex
 			raise ArgumentError, '`group.step` arrays cannot be used together with `group.grow`.'
 		end
 
-		grow_factor = if hash_group.key?('grow')
-										parse_grow_factor(hash_group['grow'])
-									else
-										1.0
-									end
+		numeric_hash_group_config(hash_group, step_pattern)
+	end
 
+	# Handles the scalar `group: <number>` shorthand form.
+	def numeric_scalar_group_config
+		return nil unless @raw_group.is_a?(Integer) || @raw_group.is_a?(Float) || (@raw_group.is_a?(String) && numeric_string?(@raw_group))
+
+		step_value = parse_positive_numeric(@raw_group, name: 'group')
+		{
+			'start' => 0.0,
+			'step_pattern' => [step_value],
+			'grow' => 1.0,
+			'min_step' => nil,
+			'max_step' => nil,
+			'empty' => false,
+			'total' => nil
+		}
+	end
+
+	# Builds the canonical config hash from a validated numeric group hash.
+	def numeric_hash_group_config(hash_group, step_pattern)
 		{
 			'start' => hash_group.key?('start') ? parse_numeric(hash_group['start'], name: 'group.start') : 0.0,
 			'step_pattern' => step_pattern,
-			'grow' => grow_factor,
+			'grow' => hash_group.key?('grow') ? parse_grow_factor(hash_group['grow']) : 1.0,
 			'min_step' => hash_group.key?('min') ? parse_positive_numeric(hash_group['min'], name: 'group.min') : nil,
 			'max_step' => hash_group.key?('max') ? parse_positive_numeric(hash_group['max'], name: 'group.max') : nil,
 			'empty' => parse_boolean(hash_group['empty']),
@@ -62,13 +67,7 @@ class GroupedIndex
 
 	# Parses and validates datetime grouping configuration.
 	def normalise_datetime_group_config(candidates)
-		raw_group_hash = if @raw_group.is_a?(Hash)
-												Utils.safe_hash(@raw_group)
-											else
-												{
-													'step' => @raw_group
-												}
-											end
+		raw_group_hash = @raw_group.is_a?(Hash) ? Utils.safe_hash(@raw_group) : { 'step' => @raw_group }
 
 		allowed_keys = %w[start step grow min max empty total]
 		validate_allowed_keys!(raw_group_hash, allowed_keys, context: 'datetime')
@@ -82,19 +81,17 @@ class GroupedIndex
 			raise ArgumentError, '`group.step` arrays cannot be used together with `group.grow`.'
 		end
 
-		grow_factor = if raw_group_hash.key?('grow')
-										parse_grow_factor(raw_group_hash['grow'])
-									else
-										1.0
-									end
+		datetime_hash_group_config(raw_group_hash, step_pattern, candidates)
+	end
 
+	# Builds the canonical config hash from a validated datetime group hash.
+	def datetime_hash_group_config(raw_group_hash, step_pattern, candidates)
 		inferred_start = infer_default_datetime_start(candidates, step_pattern.first)
-		configured_start = raw_group_hash.key?('start') ? parse_datetime_start(raw_group_hash['start']) : inferred_start
 
 		{
-			'start' => configured_start,
+			'start' => raw_group_hash.key?('start') ? parse_datetime_start(raw_group_hash['start']) : inferred_start,
 			'step_pattern' => step_pattern,
-			'grow' => grow_factor,
+			'grow' => raw_group_hash.key?('grow') ? parse_grow_factor(raw_group_hash['grow']) : 1.0,
 			'min_step' => raw_group_hash.key?('min') ? parse_datetime_duration(raw_group_hash['min'], name: 'group.min') : nil,
 			'max_step' => raw_group_hash.key?('max') ? parse_datetime_duration(raw_group_hash['max'], name: 'group.max') : nil,
 			'empty' => parse_boolean(raw_group_hash['empty']),
@@ -234,15 +231,25 @@ class GroupedIndex
 		return raw_value.to_datetime if raw_value.is_a?(DateTime)
 		return raw_value.to_datetime if raw_value.is_a?(Time)
 		return raw_value.to_datetime if raw_value.is_a?(Date)
-
-		if raw_value.is_a?(Integer) || raw_value.is_a?(Float)
-			return DateTime.new(1970, 1, 1, 0, 0, 0) + Rational((raw_value.to_f * 86_400).round, 86_400)
-		end
+		return epoch_shifted_datetime(raw_value) if raw_value.is_a?(Integer) || raw_value.is_a?(Float)
 
 		unless raw_value.is_a?(String)
 			raise ArgumentError, '`group.start` for datetime grouping must be date-like, keyword-like, or numeric.'
 		end
 
+		parse_datetime_start_string(raw_value)
+	rescue ArgumentError
+		raise ArgumentError, "`group.start` could not be parsed as datetime: #{raw_value.inspect}."
+	end
+
+	# Interprets numeric start values as seconds from the epoch.
+	def epoch_shifted_datetime(raw_value)
+		DateTime.new(1970, 1, 1, 0, 0, 0) + Rational((raw_value.to_f * 86_400).round, 86_400)
+	end
+
+	# Resolves a string `group.start` through anchored, keyword, and
+	# literal datetime forms.
+	def parse_datetime_start_string(raw_value)
 		stripped = raw_value.strip
 		raise ArgumentError, '`group.start` for datetime grouping cannot be blank.' if stripped.empty?
 
@@ -256,8 +263,6 @@ class GroupedIndex
 		return datetime_value unless datetime_value.nil?
 
 		raise ArgumentError
-	rescue ArgumentError
-		raise ArgumentError, "`group.start` could not be parsed as datetime: #{raw_value.inspect}."
 	end
 
 	# Parses datetime duration definitions used by `step`, `min`, and
@@ -267,32 +272,30 @@ class GroupedIndex
 	# - Numeric (days)
 	# - `day(x)`, `month(x)`, `year(x)`, `hour(x)`, `minute(x)`, `second(x)`
 	def parse_datetime_duration(raw_value, name:)
-		if raw_value.is_a?(Integer) || raw_value.is_a?(Float)
-			amount = raw_value.to_f
-			raise ArgumentError, "`#{name}` must be greater than zero." if amount <= 0.0
-
-			return {
-				'unit' => 'day',
-				'amount' => amount
-			}
-		end
+		return day_duration(raw_value.to_f, name) if raw_value.is_a?(Integer) || raw_value.is_a?(Float)
 
 		unless raw_value.is_a?(String)
 			raise ArgumentError, "`#{name}` must be numeric or a duration token."
 		end
 
+		parse_datetime_duration_string(raw_value, name)
+	end
+
+	# Builds a day-unit duration from a positive numeric amount.
+	def day_duration(amount, name)
+		raise ArgumentError, "`#{name}` must be greater than zero." if amount <= 0.0
+
+		{
+			'unit' => 'day',
+			'amount' => amount
+		}
+	end
+
+	# Resolves a string duration token (`day`, `month(2)`, ...).
+	def parse_datetime_duration_string(raw_value, name)
 		stripped = raw_value.strip
 		raise ArgumentError, "`#{name}` cannot be blank." if stripped.empty?
-
-		if numeric_string?(stripped)
-			amount = stripped.to_f
-			raise ArgumentError, "`#{name}` must be greater than zero." if amount <= 0.0
-
-			return {
-				'unit' => 'day',
-				'amount' => amount
-			}
-		end
+		return day_duration(stripped.to_f, name) if numeric_string?(stripped)
 
 		bare_unit = canonical_duration_unit(stripped)
 		unless bare_unit.nil?
@@ -302,14 +305,18 @@ class GroupedIndex
 			}
 		end
 
+		parse_duration_unit_token(stripped, name)
+	end
+
+	# Parses `unit(amount)` duration tokens such as `month(2)`.
+	def parse_duration_unit_token(stripped, name)
 		match = stripped.match(/\A(#{duration_keywords_pattern})\s*\((.+)\)\z/i)
 		if match.nil?
 			raise ArgumentError, "`#{name}` must be numeric or one of: #{@duration_keyword_by_unit.values.join(', ')}(x)."
 		end
 
 		unit = canonical_duration_unit(match[1])
-		amount_text = match[2].to_s.strip
-		amount = parse_numeric(amount_text, name: name)
+		amount = parse_numeric(match[2].to_s.strip, name: name)
 
 		if amount <= 0.0
 			raise ArgumentError, "`#{name}` must be greater than zero."
@@ -332,36 +339,56 @@ class GroupedIndex
 		return true if step_pattern.any? { |step| step['unit'] == 'day' && (step['amount'] % 1.0).positive? }
 		return true if raw_hash.key?('start') && datetime_start_has_time_precision?(raw_hash['start'])
 
+		duration_bounds_have_time_precision?(raw_hash)
+	end
+
+	# Indicates whether a configured `min`/`max` duration implies
+	# clock-level precision.
+	def duration_bounds_have_time_precision?(raw_hash)
 		%w[min max].any? do |key|
 			next false unless raw_hash.key?(key)
 
-			begin
-				duration = parse_datetime_duration(raw_hash[key], name: "group.#{key}")
-				%w[hour minute second].include?(duration['unit']) || (duration['unit'] == 'day' && (duration['amount'] % 1.0).positive?)
-			rescue StandardError
-				false
-			end
+			duration_has_time_precision?(raw_hash[key], name: "group.#{key}")
 		end
+	end
+
+	# Indicates whether one parsed duration implies clock-level precision.
+	def duration_has_time_precision?(raw_duration, name:)
+		duration = parse_datetime_duration(raw_duration, name: name)
+		%w[hour minute second].include?(duration['unit']) || (duration['unit'] == 'day' && (duration['amount'] % 1.0).positive?)
+	rescue StandardError
+		false
 	end
 
 	# Indicates whether a datetime `start` expression implies clock-level
 	# precision in permalink placeholders.
 	def datetime_start_has_time_precision?(raw_start)
 		return true if raw_start.is_a?(Time)
-		return true if raw_start.is_a?(DateTime) && (raw_start.hour.positive? || raw_start.min.positive? || raw_start.sec.positive?)
-
+		return true if raw_start.is_a?(DateTime) && time_components_present?(raw_start)
 		return false unless raw_start.is_a?(String)
 
-		stripped = raw_start.strip
+		datetime_start_string_has_time_precision?(raw_start.strip)
+	end
+
+	# Indicates whether one datetime carries non-zero clock components.
+	def time_components_present?(datetime_value)
+		datetime_value.hour.positive? || datetime_value.min.positive? || datetime_value.sec.positive?
+	end
+
+	# Indicates whether a string `start` expression implies clock-level
+	# precision.
+	def datetime_start_string_has_time_precision?(stripped)
 		return false if stripped.empty?
-		precise_units = [@duration_keyword_by_unit['hour'], @duration_keyword_by_unit['minute'], @duration_keyword_by_unit['second']].map { |keyword| Regexp.escape(keyword) }.join('|')
-		return true if stripped.match?(/\A(?:#{precise_units})(?:\s*\(|\z)/i)
+		return true if stripped.match?(/\A(?:#{precise_duration_units_pattern})(?:\s*\(|\z)/i)
 		return true if stripped.match?(/\A#{Regexp.escape(@now_keyword)}(?:\s*[+-]\s*\d+)?\z/i)
 
 		parsed = Jekyll::Plugins::PaginateV3::Support::LooseScalar.datetime(stripped)
-		return false if parsed.nil?
+		!parsed.nil? && time_components_present?(parsed)
+	end
 
-		parsed.hour.positive? || parsed.min.positive? || parsed.sec.positive?
+	# Returns the regex alternation for the clock-level duration keywords.
+	def precise_duration_units_pattern
+		@precise_duration_units_pattern ||= %w[hour minute second].map { |unit| Regexp.escape(@duration_keyword_by_unit[unit]) }.join('|')
 	end
 end
 

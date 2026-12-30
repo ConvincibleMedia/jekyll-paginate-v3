@@ -53,27 +53,32 @@ class GroupedIndex
 	end
 
 	# Attempts to detect an explicit grouping mode directly from `group`.
+	# Pure numeric shorthand (`group: 10`) is valid for both numeric and
+	# datetime modes, so keep mode unresolved for other value types.
 	def explicit_mode_hint
 		case @raw_group
 		when Hash
-			hash_group = Utils.safe_hash(@raw_group)
-			return 'datetime' if datetime_group_hash_hint?(hash_group)
-			start_value = hash_group['start']
-			return 'alphabetic' if alphabetic_start_token?(start_value)
-			return 'alphabetic' if hash_group.key?('other')
+			explicit_mode_hint_for_hash(Utils.safe_hash(@raw_group))
 		when String
-			value = @raw_group.strip
-			return nil if value.empty?
-			return 'datetime' if duration_token?(value) || datetime_anchor_token?(value) || datetime_keyword_expression?(value)
-			return 'numeric' if numeric_string?(value)
-			return 'alphabetic' if alphabetic_start_token?(value)
-		when Integer, Float
-			# Pure numeric shorthand (`group: 10`) is valid for both numeric and
-			# datetime modes, so keep mode unresolved here.
-			return nil
+			explicit_mode_hint_for_string(@raw_group.strip)
 		end
+	end
 
-		nil
+	# Detects an explicit mode hint from hash-form `group` config.
+	def explicit_mode_hint_for_hash(hash_group)
+		return 'datetime' if datetime_group_hash_hint?(hash_group)
+		return 'alphabetic' if alphabetic_start_token?(hash_group['start'])
+
+		'alphabetic' if hash_group.key?('other')
+	end
+
+	# Detects an explicit mode hint from string-form `group` config.
+	def explicit_mode_hint_for_string(value)
+		return nil if value.empty?
+		return 'datetime' if duration_token?(value) || datetime_anchor_token?(value) || datetime_keyword_expression?(value)
+		return 'numeric' if numeric_string?(value)
+
+		'alphabetic' if alphabetic_start_token?(value)
 	end
 
 	# Determines whether a hash-group config appears datetime-oriented.
@@ -88,25 +93,37 @@ class GroupedIndex
 
 	# Detects whether one config value strongly hints datetime mode.
 	def datetime_hint_value?(value)
-		if value.is_a?(Array)
-			return value.any? { |entry| datetime_hint_value?(entry) }
-		end
-
-		if value.is_a?(String)
-			stripped = value.strip
-			return false if stripped.empty?
-			return true if duration_token?(stripped)
-			return true if datetime_anchor_token?(stripped)
-			return true if datetime_keyword_expression?(stripped)
-			return false if numeric_string?(stripped)
-			return !interpret_datetime_value(stripped).nil?
-		end
+		return value.any? { |entry| datetime_hint_value?(entry) } if value.is_a?(Array)
+		return datetime_hint_string?(value) if value.is_a?(String)
 
 		value.is_a?(Date) || value.is_a?(DateTime) || value.is_a?(Time)
 	end
 
+	# Detects whether a string config value strongly hints datetime mode.
+	def datetime_hint_string?(value)
+		stripped = value.strip
+		return false if stripped.empty?
+		return true if duration_token?(stripped)
+		return true if datetime_anchor_token?(stripped)
+		return true if datetime_keyword_expression?(stripped)
+		return false if numeric_string?(stripped)
+
+		!interpret_datetime_value(stripped).nil?
+	end
+
 	# Uses extracted item values to infer grouping mode when not explicit.
 	def inferred_mode_from_item_values
+		counts = candidate_mode_counts
+
+		highest_count = counts.values.max
+		return nil if highest_count.nil? || highest_count.zero?
+
+		# Deterministic tie-break keeps behaviour stable across runs.
+		%w[numeric datetime alphabetic].find { |mode| counts[mode] == highest_count }
+	end
+
+	# Counts parseable candidates per grouping mode across all items.
+	def candidate_mode_counts
 		counts = {
 			'numeric' => 0,
 			'datetime' => 0,
@@ -119,53 +136,47 @@ class GroupedIndex
 			counts['alphabetic'] += 1 if candidate['alpha_starts_with_letter']
 		end
 
-		highest_count = counts.values.max
-		return nil if highest_count.nil? || highest_count.zero?
-
-		# Deterministic tie-break keeps behaviour stable across runs.
-		preferred_order = %w[numeric datetime alphabetic]
-		preferred_order.each do |mode|
-			return mode if counts[mode] == highest_count
-		end
-
-		nil
+		counts
 	end
 
 	# Extracts parse-ready candidates for numeric, datetime, and
 	# alphabetic interpretation per item. Each item contributes at most one
 	# effective value in any specific mode.
 	def prepare_candidates(items)
-		items.map do |item|
-			raw_values = raw_values_for_key(item)
+		items.map { |item| prepare_item_candidate(item) }
+	end
 
-			numeric_value = nil
-			datetime_value = nil
-			alpha_value = nil
-			alpha_starts_with_letter = false
+	# Builds the parse-ready candidate record for one item.
+	def prepare_item_candidate(item)
+		raw_values = raw_values_for_key(item)
 
-			raw_values.each do |raw_value|
-				numeric_value = interpret_numeric_value(raw_value) if numeric_value.nil?
-				datetime_value = interpret_datetime_value(raw_value) if datetime_value.nil?
+		numeric_value = nil
+		datetime_value = nil
+		alpha_value = nil
+		alpha_starts_with_letter = false
 
-				if alpha_value.nil?
-					alpha_candidate = normalise_alpha_value(raw_value)
-					alpha_value = alpha_candidate['letters']
-					alpha_starts_with_letter = alpha_candidate['starts_with_letter']
-				end
+		raw_values.each do |raw_value|
+			numeric_value = interpret_numeric_value(raw_value) if numeric_value.nil?
+			datetime_value = interpret_datetime_value(raw_value) if datetime_value.nil?
 
-				# Stop once each mode has one usable candidate for this item.
-				break unless numeric_value.nil? || datetime_value.nil? || alpha_value.nil?
+			if alpha_value.nil?
+				alpha_candidate = normalise_alpha_value(raw_value)
+				alpha_value = alpha_candidate['letters']
+				alpha_starts_with_letter = alpha_candidate['starts_with_letter']
 			end
 
-			{
-				'item' => item,
-				'raw_values' => raw_values,
-				'numeric' => numeric_value,
-				'datetime' => datetime_value,
-				'alpha' => alpha_value,
-				'alpha_starts_with_letter' => alpha_starts_with_letter
-			}
+			# Stop once each mode has one usable candidate for this item.
+			break unless numeric_value.nil? || datetime_value.nil? || alpha_value.nil?
 		end
+
+		{
+			'item' => item,
+			'raw_values' => raw_values,
+			'numeric' => numeric_value,
+			'datetime' => datetime_value,
+			'alpha' => alpha_value,
+			'alpha_starts_with_letter' => alpha_starts_with_letter
+		}
 	end
 
 	# Reads scalar values for one key from frontmatter, including nested
@@ -177,15 +188,19 @@ class GroupedIndex
 		data['collection'] = collection_label unless collection_label.nil?
 
 		Utils.scalar_values(@frontmatter_path.traverse(data, @key)).flat_map do |value|
-			if value.is_a?(String)
-				split_values = @string_array.interpret(value, split: 0, flatten: true)
-				split_values.empty? ? [value] : split_values
-			else
-				[value]
-			end
+			expand_delimited_scalar(value)
 		end.reject do |value|
 			value.nil? || (value.respond_to?(:empty?) && value.empty?)
 		end
+	end
+
+	# Expands one scalar into delimited parts, keeping the original value
+	# when splitting produced nothing.
+	def expand_delimited_scalar(value)
+		return [value] unless value.is_a?(String)
+
+		split_values = @string_array.interpret(value, split: 0, flatten: true)
+		split_values.empty? ? [value] : split_values
 	end
 
 	# Parses numeric candidates using the same integer/float rules as

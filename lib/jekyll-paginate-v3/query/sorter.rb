@@ -61,23 +61,7 @@ class Sorter
 				context: context
 			)
 
-			direction = 'asc'
-			empty = 'last'
-
-			fragments.each do |fragment|
-				token = fragment.to_s.strip.downcase
-				case token
-				when 'asc', 'ascending'
-					direction = 'asc'
-				when 'desc', 'descending'
-					direction = 'desc'
-				else
-					if token.start_with?('empty:')
-						empty_value = token.split(':', 2).last
-						empty = %w[first last].include?(empty_value) ? empty_value : empty
-					end
-				end
-			end
+			direction, empty = parse_sort_modifiers(fragments)
 
 			instruction = {
 				'field' => field_source,
@@ -85,18 +69,7 @@ class Sorter
 				'empty' => empty
 			}
 
-			if structural
-				bound_field = field_template.bind(
-					group_values || {},
-					default_representation: :slugify
-				)
-				segments = bound_field.split(nested_separator).map do |segment|
-					segment.render({}, default_representation: :slugify, unresolved: :error).strip
-				end.reject(&:empty?)
-				instruction['source_field'] = field_source
-				instruction['field_segments'] = segments
-				instruction['field'] = segments.join(nested_separator.to_s)
-			end
+			attach_structural_field!(instruction, field_template, field_source, group_values, nested_separator) if structural
 
 			instruction
 		end.compact
@@ -116,6 +89,45 @@ class Sorter
 
 	class << self
 		private
+
+		# Extracts direction and empty-placement modifiers from the fragments
+		# following the field name in one sort entry.
+		def parse_sort_modifiers(fragments)
+			direction = 'asc'
+			empty = 'last'
+
+			fragments.each do |fragment|
+				token = fragment.to_s.strip.downcase
+				case token
+				when 'asc', 'ascending'
+					direction = 'asc'
+				when 'desc', 'descending'
+					direction = 'desc'
+				else
+					next unless token.start_with?('empty:')
+
+					empty_value = token.split(':', 2).last
+					empty = empty_value if %w[first last].include?(empty_value)
+				end
+			end
+
+			[direction, empty]
+		end
+
+		# Binds sort placeholders and stores the structural field segments on
+		# the instruction hash.
+		def attach_structural_field!(instruction, field_template, field_source, group_values, nested_separator)
+			bound_field = field_template.bind(
+				group_values || {},
+				default_representation: :slugify
+			)
+			segments = bound_field.split(nested_separator).map do |segment|
+				segment.render({}, default_representation: :slugify, unresolved: :error).strip
+			end.reject(&:empty?)
+			instruction['source_field'] = field_source
+			instruction['field_segments'] = segments
+			instruction['field'] = segments.join(nested_separator.to_s)
+		end
 
 		# Expands array or delimited scalar sort definitions without splitting
 		# canonical filter pipes or other text inside placeholder expressions.
@@ -155,13 +167,7 @@ class Sorter
 			right_empty = empty_value?(right_value)
 
 			if left_empty || right_empty
-				return 0 if left_empty && right_empty
-
-				if instruction['empty'] == 'first'
-					return left_empty ? -1 : 1
-				end
-
-				return left_empty ? 1 : -1
+				return empty_value_comparison(left_empty, right_empty, instruction['empty'])
 			end
 
 			rank_comparison = value_rank(left_value) <=> value_rank(right_value)
@@ -182,6 +188,18 @@ class Sorter
 			data['collection'] = collection_label unless collection_label.nil?
 
 			Utils.scalar_values(frontmatter_path.traverse(data, field)).first
+		end
+
+		# Orders pairs where at least one side has an empty value according
+		# to the configured `empty:` placement.
+		def empty_value_comparison(left_empty, right_empty, empty_placement)
+			return 0 if left_empty && right_empty
+
+			if empty_placement == 'first'
+				return left_empty ? -1 : 1
+			end
+
+			left_empty ? 1 : -1
 		end
 
 		# Purpose: Implements empty value for this component.

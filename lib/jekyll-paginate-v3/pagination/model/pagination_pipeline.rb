@@ -91,6 +91,37 @@ class Model
 		emission_template = retain_page_one ? clone_template_for_emission(template) : template
 		replace_item_resolution_source!(template, emission_template) if retain_page_one
 		split_delimiter = config.key?('split') ? config['split'] : @split_delimiter
+		sorted_items = resolve_sorted_items(template_path, config, split_delimiter, item_exclusions)
+
+		page_windows = Utils.build_pagination_windows(sorted_items.length, config['per_page'])
+		total_pages = page_windows.length
+		validate_numbered_permalink_template!(emission_template, config, total_pages)
+
+		log("Template '#{template_path}': generating #{total_pages} page(s) with per_page=#{config['per_page']} limit=#{config['limit']}.", 'debug')
+		page_emission = emit_paginated_pages(
+			emission_template,
+			config,
+			sorted_items,
+			page_windows,
+			remove_template: remove_source_template,
+			retained_page_one: retain_page_one ? template : nil,
+			route_base: route_base,
+			route_path: route_path,
+			collection_replacement_state: collection_replacement_state
+		)
+		generated_pages = page_emission['pages']
+		collection_replacement_state = page_emission['collection_replacement_state']
+		register_grouped_set_if_applicable(emission_template, config, generated_pages)
+		{
+			'paginated_items' => sorted_items.length,
+			'indexes' => generated_pages.length,
+			'collection_replacement_state' => collection_replacement_state
+		}
+	end
+
+	# Resolves, filters, sorts and windows the candidate item set for one
+	# template variant, logging each stage.
+	def resolve_sorted_items(template_path, config, split_delimiter, item_exclusions)
 		nested_separator = config['separator'] || @nested_separator
 		all_items = resolve_items(config['items'], exclude_items: item_exclusions)
 		log("Template '#{template_path}': resolved #{all_items.length} candidate item(s).", 'debug')
@@ -132,30 +163,7 @@ class Model
 			log("Template '#{template_path}': items limited from #{original_item_count} to #{sorted_items.length} by limit=#{limit}.", 'debug')
 		end
 
-		page_windows = Utils.build_pagination_windows(sorted_items.length, config['per_page'])
-		total_pages = page_windows.length
-		validate_numbered_permalink_template!(emission_template, config, total_pages)
-
-		log("Template '#{template_path}': generating #{total_pages} page(s) with per_page=#{config['per_page']} limit=#{config['limit']}.", 'debug')
-		page_emission = emit_paginated_pages(
-			emission_template,
-			config,
-			sorted_items,
-			page_windows,
-			remove_template: remove_source_template,
-			retained_page_one: retain_page_one ? template : nil,
-			route_base: route_base,
-			route_path: route_path,
-			collection_replacement_state: collection_replacement_state
-		)
-		generated_pages = page_emission['pages']
-		collection_replacement_state = page_emission['collection_replacement_state']
-		register_grouped_set_if_applicable(emission_template, config, generated_pages)
-		{
-			'paginated_items' => sorted_items.length,
-			'indexes' => generated_pages.length,
-			'collection_replacement_state' => collection_replacement_state
-		}
+		sorted_items
 	end
 
 	# Replaces a template with one synthetic page/document per page number.
@@ -199,26 +207,7 @@ class Model
 				page_windows: page_windows
 			)
 
-			generated.data['pagination'] = Utils.safe_hash(generated.data['pagination'])
-			generated.data['pagination'].delete('template')
-			generated.data['pagination'].delete('enabled')
-			generated.data['pagination']['index'] = true
-
-			# Only mark emitted indexes as generated when their source
-			# template came from the template-generation pipeline.
-			if template.data.dig('paginate_v3', 'generated_template')
-				generated.data['pagination']['generated'] = true
-			else
-				generated.data['pagination'].delete('generated')
-			end
-			generated.data['paginator'] = generated.pager
-			generated.data.delete('paginate_v3')
-			generated.data['autogen'] = 'jekyll-paginate-v2' if config['compatibility'] == 'v2'
-
-			assign_generated_page_title!(generated, template, config, current_page, total_pages)
-			page_route_path = assign_generated_page_permalink!(generated, template, config, current_page, total_pages)
-			generated.data['pagination']['base'] = Utils.normalise_route(route_base)
-			generated.data['pagination']['path'] = Utils.join_route_fragments(route_path, page_route_path)
+			prepare_generated_page_data!(generated, template, config, current_page, total_pages, route_base, route_path)
 
 			unless retaining_current_page
 				@add_item_lambda.call(
@@ -237,6 +226,32 @@ class Model
 			'pages' => new_pages,
 			'collection_replacement_state' => collection_replacement_state
 		}
+	end
+
+	# Applies the frontmatter metadata emitted pagination indexes carry:
+	# pagination flags, paginator reference, title/permalink and route
+	# base/path information.
+	def prepare_generated_page_data!(generated, template, config, current_page, total_pages, route_base, route_path)
+		generated.data['pagination'] = Utils.safe_hash(generated.data['pagination'])
+		generated.data['pagination'].delete('template')
+		generated.data['pagination'].delete('enabled')
+		generated.data['pagination']['index'] = true
+
+		# Only mark emitted indexes as generated when their source
+		# template came from the template-generation pipeline.
+		if template.data.dig('paginate_v3', 'generated_template')
+			generated.data['pagination']['generated'] = true
+		else
+			generated.data['pagination'].delete('generated')
+		end
+		generated.data['paginator'] = generated.pager
+		generated.data.delete('paginate_v3')
+		generated.data['autogen'] = 'jekyll-paginate-v2' if config['compatibility'] == 'v2'
+
+		assign_generated_page_title!(generated, template, config, current_page, total_pages)
+		page_route_path = assign_generated_page_permalink!(generated, template, config, current_page, total_pages)
+		generated.data['pagination']['base'] = Utils.normalise_route(route_base)
+		generated.data['pagination']['path'] = Utils.join_route_fragments(route_path, page_route_path)
 	end
 
 	# Reuses an eligible source page/document while adding the small runtime
@@ -456,28 +471,34 @@ class Model
 		log("Applying page trail with before=#{before} after=#{after} size=#{trail_size} across #{generated_pages.length} generated page(s).", 'debug')
 
 		generated_pages.each do |page|
-			current_page_number = page.pager.current.num
-			range_start = [current_page_number - before - 1, 0].max
-			range_end = [range_start + trail_size, generated_pages.length].min
-
-			# When near the end, shift left so the trail remains the configured size.
-			if range_end - range_start < trail_size
-				range_start = [range_start - (trail_size - (range_end - range_start)), 0].max
-			end
-
-			page.pager.trail = generated_pages[range_start...range_end].each_with_index.map do |trail_page, index|
-				trail_number = range_start + index + 1
-				is_current_page = trail_number == current_page_number
-
-				page.pager.build_trail_reference(
-					page_number: trail_number,
-					page_object: is_current_page ? nil : trail_page,
-					current: is_current_page,
-					distance: trail_number - current_page_number
-				)
-			end
-			log("Assigned trail to page #{current_page_number}: range_start=#{range_start + 1} range_end=#{range_end}.", 'debug')
+			assign_page_trail!(page, generated_pages, before, trail_size)
 		end
+	end
+
+	# Computes the trail window for one generated page and attaches the
+	# matching trail references to its paginator.
+	def assign_page_trail!(page, generated_pages, before, trail_size)
+		current_page_number = page.pager.current.num
+		range_start = [current_page_number - before - 1, 0].max
+		range_end = [range_start + trail_size, generated_pages.length].min
+
+		# When near the end, shift left so the trail remains the configured size.
+		if range_end - range_start < trail_size
+			range_start = [range_start - (trail_size - (range_end - range_start)), 0].max
+		end
+
+		page.pager.trail = generated_pages[range_start...range_end].each_with_index.map do |trail_page, index|
+			trail_number = range_start + index + 1
+			is_current_page = trail_number == current_page_number
+
+			page.pager.build_trail_reference(
+				page_number: trail_number,
+				page_object: is_current_page ? nil : trail_page,
+				current: is_current_page,
+				distance: trail_number - current_page_number
+			)
+		end
+		log("Assigned trail to page #{current_page_number}: range_start=#{range_start + 1} range_end=#{range_end}.", 'debug')
 	end
 
 	# Populates paginator neighbour references once all pages are created.
@@ -504,25 +525,31 @@ class Model
 		return if group_metadata_entries.empty?
 
 		group_metadata_entries.each do |metadata|
-			set_id = metadata['set_id'].to_s
-			# Ignore incomplete metadata entries; grouped navigation requires a set id.
-			next if set_id.empty?
-
-			@generated_index_sets[set_id] ||= []
-			@generated_index_sets[set_id] << {
-				'pages' => generated_pages,
-				'count' => generated_pages.first.pager.total_item_count,
-				'start' => metadata['start'],
-				'end' => metadata['end'],
-				'order' => metadata['order'].to_i,
-				'other' => !!metadata['other'],
-				'depth' => metadata['depth'].to_i,
-				'index_key' => metadata['key'].to_s,
-				'sort_direction' => grouped_set_sort_direction(config, metadata['key'].to_s),
-				'log_lambda' => @active_log_lambda,
-				'debug_enabled' => !!config['debug']
-			}
+			register_grouped_set_entry(metadata, config, generated_pages)
 		end
+	end
+
+	# Registers one grouped-set metadata entry against its set id so cross-
+	# set navigation can be attached after all templates are emitted.
+	def register_grouped_set_entry(metadata, config, generated_pages)
+		set_id = metadata['set_id'].to_s
+		# Ignore incomplete metadata entries; grouped navigation requires a set id.
+		return if set_id.empty?
+
+		@generated_index_sets[set_id] ||= []
+		@generated_index_sets[set_id] << {
+			'pages' => generated_pages,
+			'count' => generated_pages.first.pager.total_item_count,
+			'start' => metadata['start'],
+			'end' => metadata['end'],
+			'order' => metadata['order'].to_i,
+			'other' => !!metadata['other'],
+			'depth' => metadata['depth'].to_i,
+			'index_key' => metadata['key'].to_s,
+			'sort_direction' => grouped_set_sort_direction(config, metadata['key'].to_s),
+			'log_lambda' => @active_log_lambda,
+			'debug_enabled' => !!config['debug']
+		}
 	end
 end
 

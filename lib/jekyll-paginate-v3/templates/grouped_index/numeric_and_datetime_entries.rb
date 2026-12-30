@@ -27,23 +27,17 @@ class GroupedIndex
 	# Creates numeric span boundaries according to config, growth, and
 	# safety limits.
 	def build_numeric_spans(candidate_items, config)
-		start_value = config['start'].to_f
 		total_groups = config['total']
 		step_pattern = config['step_pattern']
 		grow_factor = config['grow']
 		min_step = config['min_step']
 		max_step = config['max_step']
 
-		max_item_value = candidate_items.map { |entry| entry['value'].to_f }.max
-
-		group_count = if total_groups.nil?
-										infer_automatic_numeric_group_count(start_value, max_item_value, step_pattern, grow_factor, min_step, max_step)
-									else
-										total_groups
-									end
-
+		group_count = numeric_group_count(candidate_items, config)
 		group_count = 1 if group_count <= 0 && config['empty']
 		return [] if group_count <= 0
+
+		start_value = config['start'].to_f
 
 		spans = []
 		current_start = start_value
@@ -66,6 +60,15 @@ class GroupedIndex
 		end
 
 		spans
+	end
+
+	# Resolves the numeric group count from explicit `total` or inferred
+	# automatic sizing.
+	def numeric_group_count(candidate_items, config)
+		return config['total'] unless config['total'].nil?
+
+		max_item_value = candidate_items.map { |entry| entry['value'].to_f }.max
+		infer_automatic_numeric_group_count(config['start'].to_f, max_item_value, config['step_pattern'], config['grow'], config['min_step'], config['max_step'])
 	end
 
 	# Calculates how many numeric spans are needed when `total` is not
@@ -119,12 +122,13 @@ class GroupedIndex
 		[[step, lower_bound].max, upper_bound].min
 	end
 
-	# Builds concrete numeric grouped entries and attaches matching items.
-	def build_numeric_entries_from_spans(spans, candidate_items, config)
+	# Allocates each candidate item into its first matching span.
+	def group_items_into_spans(spans, candidate_items)
 		grouped_items = spans.each_with_object({}) { |span, memo| memo[span['index']] = [] }
 
 		candidate_items.each do |entry|
-			value = entry['value'].to_f
+			value = entry['value']
+			value = value.to_f if value.is_a?(Numeric) || value.is_a?(String)
 			span = spans.find do |candidate_span|
 				# First matching span wins; spans are generated in order.
 				range_value_within_span?(value, candidate_span['start'], candidate_span['end'], first_group: candidate_span['index'] == 1)
@@ -134,45 +138,57 @@ class GroupedIndex
 			grouped_items[span['index']] << entry['item']
 		end
 
+		grouped_items
+	end
+
+	# Builds concrete numeric grouped entries and attaches matching items.
+	def build_numeric_entries_from_spans(spans, candidate_items, config)
+		grouped_items = group_items_into_spans(spans, candidate_items)
+
 		entries = []
 		spans.each do |span|
 			items = grouped_items.fetch(span['index'])
 			next if items.empty? && !config['empty']
 
-			placeholder_value = format_numeric_token(span['token_upper_bound'])
-
-			entry_filter = build_range_filter(
-				min_value: span['start'],
-				max_value: span['end'],
-				min_inclusive: span['index'] == 1
-			)
-
-			entries << {
-				'filters' => {
-					@key => entry_filter
-				},
-				'values' => {
-					@key => placeholder_value
-				},
-				'token_values' => {
-					@key => {
-						'title' => placeholder_value,
-						'permalink' => placeholder_value
-					}
-				},
-				'group' => {
-					'mode' => 'numeric',
-					'start' => format_numeric_token(span['start']),
-					'end' => span['end'].nil? ? nil : format_numeric_token(span['end']),
-					'order' => span['index'],
-					'range' => true,
-					'other' => false
-				},
-				'items' => items.uniq
-			}
+			entries << numeric_span_entry(span, items)
 		end
 
 		entries
+	end
+
+	# Builds the template entry payload for one numeric span.
+	def numeric_span_entry(span, items)
+		placeholder_value = format_numeric_token(span['token_upper_bound'])
+
+		entry_filter = build_range_filter(
+			min_value: span['start'],
+			max_value: span['end'],
+			min_inclusive: span['index'] == 1
+		)
+
+		{
+			'filters' => {
+				@key => entry_filter
+			},
+			'values' => {
+				@key => placeholder_value
+			},
+			'token_values' => {
+				@key => {
+					'title' => placeholder_value,
+					'permalink' => placeholder_value
+				}
+			},
+			'group' => {
+				'mode' => 'numeric',
+				'start' => format_numeric_token(span['start']),
+				'end' => span['end'].nil? ? nil : format_numeric_token(span['end']),
+				'order' => span['index'],
+				'range' => true,
+				'other' => false
+			},
+			'items' => items.uniq
+		}
 	end
 
 	# Builds grouped entries for datetime mode.
@@ -198,14 +214,7 @@ class GroupedIndex
 		min_step = config['min_step']
 		max_step = config['max_step']
 
-		max_item_value = candidate_items.map { |entry| entry['value'] }.max
-
-		group_count = if total_groups.nil?
-										infer_automatic_datetime_group_count(start_value, max_item_value, step_pattern, grow_factor, min_step, max_step)
-									else
-										total_groups
-									end
-
+		group_count = datetime_group_count(candidate_items, config)
 		group_count = 1 if group_count <= 0 && config['empty']
 		return [] if group_count <= 0
 
@@ -230,6 +239,15 @@ class GroupedIndex
 		end
 
 		spans
+	end
+
+	# Resolves the datetime group count from explicit `total` or inferred
+	# automatic sizing.
+	def datetime_group_count(candidate_items, config)
+		return config['total'] unless config['total'].nil?
+
+		max_item_value = candidate_items.map { |entry| entry['value'] }.max
+		infer_automatic_datetime_group_count(config['start'], max_item_value, config['step_pattern'], config['grow'], config['min_step'], config['max_step'])
 	end
 
 	# Calculates how many datetime spans are needed when `total` is not
@@ -378,59 +396,53 @@ class GroupedIndex
 
 	# Builds concrete datetime grouped entries and attaches matching items.
 	def build_datetime_entries_from_spans(spans, candidate_items, config)
-		grouped_items = spans.each_with_object({}) { |span, memo| memo[span['index']] = [] }
-
-		candidate_items.each do |entry|
-			value = entry['value']
-			span = spans.find do |candidate_span|
-				# First matching span wins; spans are generated in order.
-				range_value_within_span?(value, candidate_span['start'], candidate_span['end'], first_group: candidate_span['index'] == 1)
-			end
-			next if span.nil?
-
-			grouped_items[span['index']] << entry['item']
-		end
+		grouped_items = group_items_into_spans(spans, candidate_items)
 
 		entries = []
 		spans.each do |span|
 			items = grouped_items.fetch(span['index'])
 			next if items.empty? && !config['empty']
 
-			title_token = format_datetime_title_token(span['token_upper_bound'])
-			permalink_token = format_datetime_permalink_token(span['token_upper_bound'], include_time: config['time_precision'])
-
-			entry_filter = build_range_filter(
-				min_value: span['start'],
-				max_value: span['end'],
-				min_inclusive: span['index'] == 1
-			)
-
-			entries << {
-				'filters' => {
-					@key => entry_filter
-				},
-				'values' => {
-					@key => title_token
-				},
-				'token_values' => {
-					@key => {
-						'title' => title_token,
-						'permalink' => permalink_token
-					}
-				},
-				'group' => {
-					'mode' => 'datetime',
-					'start' => format_datetime_title_token(span['start']),
-					'end' => span['end'].nil? ? nil : format_datetime_title_token(span['end']),
-					'order' => span['index'],
-					'range' => true,
-					'other' => false
-				},
-				'items' => items.uniq
-			}
+			entries << datetime_span_entry(span, items, config)
 		end
 
 		entries
+	end
+
+	# Builds the template entry payload for one datetime span.
+	def datetime_span_entry(span, items, config)
+		title_token = format_datetime_title_token(span['token_upper_bound'])
+		permalink_token = format_datetime_permalink_token(span['token_upper_bound'], include_time: config['time_precision'])
+
+		entry_filter = build_range_filter(
+			min_value: span['start'],
+			max_value: span['end'],
+			min_inclusive: span['index'] == 1
+		)
+
+		{
+			'filters' => {
+				@key => entry_filter
+			},
+			'values' => {
+				@key => title_token
+			},
+			'token_values' => {
+				@key => {
+					'title' => title_token,
+					'permalink' => permalink_token
+				}
+			},
+			'group' => {
+				'mode' => 'datetime',
+				'start' => format_datetime_title_token(span['start']),
+				'end' => span['end'].nil? ? nil : format_datetime_title_token(span['end']),
+				'order' => span['index'],
+				'range' => true,
+				'other' => false
+			},
+			'items' => items.uniq
+		}
 	end
 
 end

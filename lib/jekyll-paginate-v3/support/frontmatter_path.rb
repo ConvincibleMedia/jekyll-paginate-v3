@@ -40,18 +40,23 @@ class FrontmatterPath
 		groups = raw_equivalents.is_a?(Array) ? raw_equivalents : [raw_equivalents]
 
 		groups.each do |group|
-			keys = if group.is_a?(Array)
-								group.flat_map { |entry| string_array.interpret(entry, split: -1, flatten: true) }
-							else
-								string_array.interpret(group, split: -1, flatten: true)
-							end
-			keys = keys.map { |entry| entry.to_s.strip }.reject(&:empty?).uniq
+			keys = equivalent_group_keys(group, string_array)
 			next if keys.length < 2
 
 			keys.each { |key| lookup[key] = keys }
 		end
 
 		lookup
+	end
+
+	# Parses one equivalent group into its canonical key list.
+	def self.equivalent_group_keys(group, string_array)
+		keys = if group.is_a?(Array)
+							group.flat_map { |entry| string_array.interpret(entry, split: -1, flatten: true) }
+						else
+							string_array.interpret(group, split: -1, flatten: true)
+						end
+		keys.map { |entry| entry.to_s.strip }.reject(&:empty?).uniq
 	end
 
 	# Reads a hash entry using exact, string, or symbol lookup.
@@ -73,13 +78,7 @@ class FrontmatterPath
 		string_key_path = requested_key_path.to_s.strip
 		return nil if string_key_path.empty?
 
-		configured_group = equivalent_lookup[string_key_path]
-		candidate_segments = if configured_group.nil?
-									[requested_segment.nil? ? split_path(string_key_path, separator).last : requested_segment.to_s]
-								else
-									configured_group.map { |candidate_path| split_path(candidate_path, separator).last }
-								end
-		candidate_segments = candidate_segments.reject(&:empty?).uniq
+		candidate_segments = candidate_key_segments(string_key_path, requested_segment, equivalent_lookup, separator).reject(&:empty?).uniq
 
 		candidate_segments.reverse_each do |candidate|
 			return candidate if hash.key?(candidate)
@@ -89,6 +88,15 @@ class FrontmatterPath
 		end
 
 		nil
+	end
+
+	# Returns the candidate hash segments for one requested key path,
+	# expanded through configured equivalent groups when present.
+	def self.candidate_key_segments(string_key_path, requested_segment, equivalent_lookup, separator)
+		configured_group = equivalent_lookup[string_key_path]
+		return [requested_segment.nil? ? split_path(string_key_path, separator).last : requested_segment.to_s] if configured_group.nil?
+
+		configured_group.map { |candidate_path| split_path(candidate_path, separator).last }
 	end
 
 	# Builds a frontmatter-path helper for one default configuration.
@@ -149,27 +157,8 @@ class FrontmatterPath
 
 		nodes = [data]
 		segments.each_with_index do |segment, segment_index|
-			next_nodes = []
 			requested_key_path = segments.first(segment_index + 1).join(separator.to_s)
-
-			nodes.each do |node|
-				if node.is_a?(Array)
-					next_nodes.concat(descend_array(node, arrays))
-					next
-				end
-				next unless node.is_a?(Hash)
-
-				resolved_key = self.class.resolve_hash_key(
-					node,
-					requested_key_path,
-					equivalent_lookup,
-					separator: separator,
-					requested_segment: segment
-				)
-				next if resolved_key.nil?
-
-				next_nodes << self.class.read_hash(node, resolved_key)
-			end
+			next_nodes = descend_segment(nodes, segment, requested_key_path, separator, arrays, equivalent_lookup)
 
 			nodes = if segment_index == segments.length - 1
 								next_nodes.compact
@@ -183,6 +172,31 @@ class FrontmatterPath
 		return nodes.first if nodes.length == 1
 
 		nodes
+	end
+
+	# Advances every current node by one path segment, expanding arrays
+	# and resolving equivalent keys on hashes.
+	def descend_segment(nodes, segment, requested_key_path, separator, arrays, equivalent_lookup)
+		next_nodes = []
+		nodes.each do |node|
+			if node.is_a?(Array)
+				next_nodes.concat(descend_array(node, arrays))
+				next
+			end
+			next unless node.is_a?(Hash)
+
+			resolved_key = self.class.resolve_hash_key(
+				node,
+				requested_key_path,
+				equivalent_lookup,
+				separator: separator,
+				requested_segment: segment
+			)
+			next if resolved_key.nil?
+
+			next_nodes << self.class.read_hash(node, resolved_key)
+		end
+		next_nodes
 	end
 
 	# Applies the configured array traversal mode to one intermediate array.

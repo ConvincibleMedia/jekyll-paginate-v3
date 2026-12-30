@@ -20,15 +20,22 @@ class Normaliser
 			explicit_filters = Utils.safe_hash(template_overrides['filters'])
 
 			LEGACY_FILTER_KEYS.each do |legacy_key|
-				next unless override_hash.key?(legacy_key)
-				next unless present_config_value?(override_hash[legacy_key])
-				next if explicit_filters.key?(legacy_key)
-				next if legacy_key == 'category' && override_hash[legacy_key].to_s.strip == 'posts'
+				next unless legacy_shortcut_applicable?(legacy_key, override_hash, explicit_filters)
 
 				template_config['filters'][legacy_key] = override_hash[legacy_key]
 			end
 
 			LEGACY_FILTER_KEYS.each { |legacy_key| template_config.delete(legacy_key) }
+		end
+
+		# Indicates whether a legacy filter key should be migrated into the
+		# template's `filters` hash.
+		def legacy_shortcut_applicable?(legacy_key, override_hash, explicit_filters)
+			return false unless override_hash.key?(legacy_key)
+			return false unless present_config_value?(override_hash[legacy_key])
+			return false if explicit_filters.key?(legacy_key)
+
+			!(legacy_key == 'category' && override_hash[legacy_key].to_s.strip == 'posts')
 		end
 
 		# Applies v2 `indexpage`/`extension` legacy behaviour by translating

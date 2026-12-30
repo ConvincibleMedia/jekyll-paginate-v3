@@ -94,12 +94,7 @@ class Filter
 
 	# Evaluates one prepared item value against one scalar definition.
 	def scalar_value_matches?(item_value, match_value, match_mode, first_count = nil)
-		if match_mode == 'first'
-			return value_matches_scalar_definition?(item_value, match_value) unless item_value.is_a?(Array)
-
-			compare_count = [first_count.to_i, 1].max
-			return item_value.first(compare_count).any? { |entry| value_matches_scalar_definition?(entry, match_value) }
-		end
+		return scalar_first_mode_match?(item_value, match_value, first_count) if match_mode == 'first'
 
 		direct_match = value_matches_scalar_definition?(item_value, match_value)
 		return direct_match if match_mode == 'strict'
@@ -108,6 +103,14 @@ class Filter
 		return false if match_mode == 'only' && item_value.length != 1
 
 		item_value.any? { |entry| value_matches_scalar_definition?(entry, match_value) }
+	end
+
+	# Evaluates `first` mode: compares only the first N array entries.
+	def scalar_first_mode_match?(item_value, match_value, first_count)
+		return value_matches_scalar_definition?(item_value, match_value) unless item_value.is_a?(Array)
+
+		compare_count = [first_count.to_i, 1].max
+		item_value.first(compare_count).any? { |entry| value_matches_scalar_definition?(entry, match_value) }
 	end
 
 	# Compares one scalar value against one scalar match definition.
@@ -154,28 +157,28 @@ class Filter
 		return false if comparable_value.nil?
 
 		min_inclusive, max_inclusive = parse_range_mode_flags(range_mode)
-
-		if !min_value.nil?
-			return false unless values_comparable?(comparable_value, min_value)
-			if min_inclusive
-				return false if comparable_value < min_value
-			else
-				return false if comparable_value <= min_value
-			end
-		end
-
-		if !max_value.nil?
-			return false unless values_comparable?(comparable_value, max_value)
-			if max_inclusive
-				return false if comparable_value > max_value
-			else
-				return false if comparable_value >= max_value
-			end
-		end
+		return false unless within_lower_bound?(comparable_value, min_value, min_inclusive)
+		return false unless within_upper_bound?(comparable_value, max_value, max_inclusive)
 
 		true
 	rescue ArgumentError, NoMethodError
 		false
+	end
+
+	# Checks one value against the lower range bound when one is set.
+	def within_lower_bound?(comparable_value, bound, inclusive)
+		return true if bound.nil?
+		return false unless values_comparable?(comparable_value, bound)
+
+		inclusive ? comparable_value >= bound : comparable_value > bound
+	end
+
+	# Checks one value against the upper range bound when one is set.
+	def within_upper_bound?(comparable_value, bound, inclusive)
+		return true if bound.nil?
+		return false unless values_comparable?(comparable_value, bound)
+
+		inclusive ? comparable_value <= bound : comparable_value < bound
 	end
 
 	# Coerces a range candidate according to its already-normalised boundary
