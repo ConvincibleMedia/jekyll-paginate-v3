@@ -1,6 +1,12 @@
 # Changelog
 
 
+## Unreleased
+
+* Refactored overly complex methods into small private helpers across `lib/`
+  so each method's cyclomatic complexity stays at or below 8. No behaviour
+  changes; the spec suite stays green.
+
 ## 0.2.1.alpha
 
 * Fixed a serious bug in date parsing, which too eagerly coerced strings to dates. Strings are now only read as dates in explicitly date-aware operations, and only if the string is in ISO 6801 shape.

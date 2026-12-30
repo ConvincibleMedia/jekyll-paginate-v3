@@ -95,6 +95,11 @@ module LooseScalar
 		return value.to_datetime if value.is_a?(Date)
 		return nil unless value.is_a?(String)
 
+		datetime_from_string(value)
+	end
+
+	# Parses one candidate string through the strict datetime pattern.
+	def self.datetime_from_string(value)
 		stripped = value.strip
 		return nil if stripped.empty?
 
@@ -106,6 +111,7 @@ module LooseScalar
 	rescue ArgumentError
 		nil
 	end
+	private_class_method :datetime_from_string
 
 	# Alias retained because public filter config uses `date` language.
 	def self.date(value)
@@ -117,24 +123,22 @@ module LooseScalar
 	# strings remain strings unless a date-aware caller invokes `datetime`.
 	def self.comparable(value, must_cast: false)
 		return value if value.is_a?(Integer) || value.is_a?(Float) || value.is_a?(DateTime)
-		return value.to_datetime if value.is_a?(Time)
-		return value.to_datetime if value.is_a?(Date)
+		return value.to_datetime if value.is_a?(Time) || value.is_a?(Date)
+		return comparable_string(value, must_cast: must_cast) if value.is_a?(String)
 
-		unless value.is_a?(String)
-			return nil if must_cast
+		must_cast ? nil : value
+	end
 
-			return value
-		end
-
+	# Converts one string into its comparable scalar form.
+	def self.comparable_string(value, must_cast:)
 		stripped = value.strip
-
 		numeric_value = number(stripped)
 		return numeric_value unless numeric_value.nil?
-
 		return nil if must_cast
 
 		stripped
 	end
+	private_class_method :comparable_string
 
 	# Rebuilds one lexical match as strict ISO text for calendar validation.
 	def self.canonical_datetime(match)
@@ -163,15 +167,29 @@ module LooseScalar
 	# and normalises some out-of-range timezone offsets on older Ruby versions.
 	def self.valid_datetime_components?(match)
 		return false unless Date.valid_date?(match[:year].to_i, match[:month].to_i, match[:day].to_i)
+
+		valid_time_components?(match)
+	end
+	private_class_method :valid_datetime_components?
+
+	# Validates the optional time portion of one datetime match.
+	def self.valid_time_components?(match)
 		return true if match[:hour].nil?
 		return false unless (0..23).cover?(match[:hour].to_i)
 		return false unless (0..59).cover?(match[:minute].to_i)
 		return false unless match[:second].nil? || (0..59).cover?(match[:second].to_i)
+
+		valid_timezone_components?(match)
+	end
+	private_class_method :valid_time_components?
+
+	# Validates the optional numeric timezone portion of one datetime match.
+	def self.valid_timezone_components?(match)
 		return true if match[:timezone_sign].nil?
 
 		(0..23).cover?(match[:timezone_hour].to_i) && (0..59).cover?(match[:timezone_minute].to_i)
 	end
-	private_class_method :valid_datetime_components?
+	private_class_method :valid_timezone_components?
 
 	# Safe comparability check for mixed scalar types.
 	def self.comparable_values?(left, right)

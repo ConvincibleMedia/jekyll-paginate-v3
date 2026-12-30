@@ -34,28 +34,7 @@ class Model
 			end
 
 			ordered_entries.each_with_index do |entry, index|
-				current_number = index + 1
-				previous_entry = index.positive? ? ordered_entries[index - 1] : nil
-				next_entry = index < ordered_entries.length - 1 ? ordered_entries[index + 1] : nil
-				first_entry = ordered_entries.first
-				last_entry = ordered_entries.last
-
-				group_payload = Paginator::GroupPayload.new(
-					key: entry['index_key'],
-					current: build_group_reference(entry, current_number, include_page: false),
-					next_reference: next_entry.nil? ? nil : build_group_reference(next_entry, current_number + 1, include_page: true),
-					first_reference: build_group_reference(first_entry, 1, include_page: true),
-					last_reference: build_group_reference(last_entry, ordered_entries.length, include_page: true),
-					previous_reference: previous_entry.nil? ? nil : build_group_reference(previous_entry, current_number - 1, include_page: true)
-				)
-
-				entry['pages'].each do |page|
-					# Pages can appear in multiple grouped levels; keep payloads by depth.
-					page_identifier = page.object_id
-					page_objects[page_identifier] = page
-					page_group_payloads[page_identifier] ||= {}
-					page_group_payloads[page_identifier][entry['depth']] = group_payload
-				end
+				register_group_payload(entry, index, ordered_entries, page_group_payloads, page_objects)
 			end
 		end
 
@@ -69,6 +48,33 @@ class Model
 
 		with_log_lambda(navigation_log_lambda) do
 			log("Grouped navigation: assigned payloads to #{page_group_payloads.length} page(s).", 'debug')
+		end
+	end
+
+	# Builds the group payload for one ordered set entry and assigns it to
+	# every generated page belonging to that entry.
+	def register_group_payload(entry, index, ordered_entries, page_group_payloads, page_objects)
+		current_number = index + 1
+		previous_entry = index.positive? ? ordered_entries[index - 1] : nil
+		next_entry = index < ordered_entries.length - 1 ? ordered_entries[index + 1] : nil
+		first_entry = ordered_entries.first
+		last_entry = ordered_entries.last
+
+		group_payload = Paginator::GroupPayload.new(
+			key: entry['index_key'],
+			current: build_group_reference(entry, current_number, include_page: false),
+			next_reference: next_entry.nil? ? nil : build_group_reference(next_entry, current_number + 1, include_page: true),
+			first_reference: build_group_reference(first_entry, 1, include_page: true),
+			last_reference: build_group_reference(last_entry, ordered_entries.length, include_page: true),
+			previous_reference: previous_entry.nil? ? nil : build_group_reference(previous_entry, current_number - 1, include_page: true)
+		)
+
+		entry['pages'].each do |page|
+			# Pages can appear in multiple grouped levels; keep payloads by depth.
+			page_identifier = page.object_id
+			page_objects[page_identifier] = page
+			page_group_payloads[page_identifier] ||= {}
+			page_group_payloads[page_identifier][entry['depth']] = group_payload
 		end
 	end
 

@@ -28,28 +28,41 @@ class Filter
 
 	# Renders one filter definition node.
 	def filter_definition_to_s(definition)
-		if group_definition?(definition)
-			"(#{filter_to_s_internal(definition)})"
-		elsif exists_definition?(definition)
-			split_text = definition['split'] == false ? 'split:false' : "split:'#{definition['split']}'"
-			description = definition['type'].nil? ? definition['exists'].to_s : "#{definition['exists']} #{definition['type']}"
-			"exists #{description} (#{split_text})"
-		elsif scalar_definition?(definition)
-			split_text = definition['split'] == false ? 'split:false' : "split:'#{definition['split']}'"
-			mode_text = definition['mode'] == 'first' ? "first:#{definition['first']}" : definition['mode']
-			"match #{definition['match']} (#{mode_text}, #{split_text})"
-		elsif range_definition?(definition)
-			target_suffix = definition['target'] == 'length' ? ' length' : ''
-			if definition.key?('min') && definition.key?('max')
-				"#{definition['min']} to #{definition['max']}#{target_suffix} (#{definition['mode']})"
-			elsif definition.key?('min')
-				"#{definition['min']} or more#{target_suffix} (#{definition['mode']})"
-			else
-				"#{definition['max']} or less#{target_suffix} (#{definition['mode']})"
-			end
+		return "(#{filter_to_s_internal(definition)})" if group_definition?(definition)
+		return exists_definition_to_s(definition) if exists_definition?(definition)
+		return scalar_definition_to_s(definition) if scalar_definition?(definition)
+		return range_definition_to_s(definition) if range_definition?(definition)
+
+		'[invalid]'
+	end
+
+	# Renders an `exists` definition node.
+	def exists_definition_to_s(definition)
+		description = definition['type'].nil? ? definition['exists'].to_s : "#{definition['exists']} #{definition['type']}"
+		"exists #{description} (#{definition_split_text(definition)})"
+	end
+
+	# Renders a scalar `match` definition node.
+	def scalar_definition_to_s(definition)
+		mode_text = definition['mode'] == 'first' ? "first:#{definition['first']}" : definition['mode']
+		"match #{definition['match']} (#{mode_text}, #{definition_split_text(definition)})"
+	end
+
+	# Renders a range definition node.
+	def range_definition_to_s(definition)
+		target_suffix = definition['target'] == 'length' ? ' length' : ''
+		if definition.key?('min') && definition.key?('max')
+			"#{definition['min']} to #{definition['max']}#{target_suffix} (#{definition['mode']})"
+		elsif definition.key?('min')
+			"#{definition['min']} or more#{target_suffix} (#{definition['mode']})"
 		else
-			'[invalid]'
+			"#{definition['max']} or less#{target_suffix} (#{definition['mode']})"
 		end
+	end
+
+	# Renders the split option of one definition node.
+	def definition_split_text(definition)
+		definition['split'] == false ? 'split:false' : "split:'#{definition['split']}'"
 	end
 
 	# Detects normalised group nodes.

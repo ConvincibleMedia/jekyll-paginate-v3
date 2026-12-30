@@ -87,23 +87,15 @@ class PlaceholderTemplate
 		inside_expression = false
 		index = 0
 		while index < text.length
-			if !inside_expression && text[index, 2] == '{{'
-				inside_expression = true
-				parts.last << '{{'
-				index += 2
+			boundary = expression_boundary_at(text, index, inside_expression)
+			if boundary
+				inside_expression = !inside_expression
+				parts.last << boundary
+				index += boundary.length
 				next
 			end
 
-			if inside_expression && text[index, 2] == '}}'
-				inside_expression = false
-				parts.last << '}}'
-				index += 2
-				next
-			end
-
-			can_split = !inside_expression && text[index, separator.length] == separator
-			can_split &&= limit.nil? || parts.length < limit
-			if can_split
+			if splittable_at?(text, index, separator, inside_expression, parts, limit)
 				parts << String.new
 				index += separator.length
 			else
@@ -115,6 +107,24 @@ class PlaceholderTemplate
 		parts
 	end
 
+	# Returns the `{{`/`}}` expression boundary at one position, or nil.
+	def self.expression_boundary_at(text, index, inside_expression)
+		return '{{' if !inside_expression && text[index, 2] == '{{'
+		return '}}' if inside_expression && text[index, 2] == '}}'
+
+		nil
+	end
+	private_class_method :expression_boundary_at
+
+	# Indicates whether the delimiter may split the text at one position.
+	def self.splittable_at?(text, index, separator, inside_expression, parts, limit)
+		return false if inside_expression
+		return false unless text[index, separator.length] == separator
+
+		limit.nil? || parts.length < limit
+	end
+	private_class_method :splittable_at?
+
 	# Splits sort syntax on whitespace outside canonical expressions.
 	def self.split_whitespace(source, limit: nil)
 		text = source.to_s
@@ -124,27 +134,18 @@ class PlaceholderTemplate
 		index = 0
 
 		while index < text.length
-			if !inside_expression && text[index, 2] == '{{'
-				inside_expression = true
-				current << '{{'
-				index += 2
+			boundary = expression_boundary_at(text, index, inside_expression)
+			if boundary
+				inside_expression = !inside_expression
+				current << boundary
+				index += boundary.length
 				next
 			end
 
-			if inside_expression && text[index, 2] == '}}'
-				inside_expression = false
-				current << '}}'
-				index += 2
-				next
-			end
-
-			can_split = !inside_expression && text[index] =~ /\s/
-			can_split &&= limit.nil? || parts.length < limit - 1
-			if can_split
+			if whitespace_splittable_at?(text, index, inside_expression, parts, limit)
 				parts << current unless current.empty?
 				current = String.new
-				index += 1
-				index += 1 while index < text.length && text[index] =~ /\s/
+				index = skip_whitespace(text, index + 1)
 			else
 				current << text[index]
 				index += 1
@@ -154,6 +155,22 @@ class PlaceholderTemplate
 		parts << current unless current.empty?
 		parts
 	end
+
+	# Indicates whether whitespace may split the text at one position.
+	def self.whitespace_splittable_at?(text, index, inside_expression, parts, limit)
+		return false if inside_expression
+		return false unless text[index] =~ /\s/
+
+		limit.nil? || parts.length < limit - 1
+	end
+	private_class_method :whitespace_splittable_at?
+
+	# Advances one index past any run of whitespace characters.
+	def self.skip_whitespace(text, index)
+		index += 1 while index < text.length && text[index] =~ /\s/
+		index
+	end
+	private_class_method :skip_whitespace
 
 	def initialize(source:, allowed:, context:, allowed_filters: nil, unknown: UNKNOWN_ERROR, nodes: nil, style: nil)
 		@source = source.to_s
@@ -236,33 +253,10 @@ class PlaceholderTemplate
 				next
 			end
 
-			remaining = node.text
-			loop do
-				can_split = limit.nil? || parts.length < limit
-				separator_index = can_split ? remaining.index(separator) : nil
-				if separator_index.nil?
-					parts.last << LiteralNode.new(remaining) unless remaining.empty?
-					break
-				end
-
-				prefix = remaining[0...separator_index]
-				parts.last << LiteralNode.new(prefix) unless prefix.empty?
-				parts << []
-				remaining = remaining[(separator_index + separator.length)..-1].to_s
-			end
+			split_literal_node!(node, separator, parts, limit)
 		end
 
-		parts.map do |part_nodes|
-			self.class.new(
-				source: '',
-				allowed: @allowed,
-				context: @context,
-				allowed_filters: @allowed_filters,
-				unknown: @unknown,
-				nodes: part_nodes,
-				style: @style
-			)
-		end
+		parts.map { |part_nodes| clone_with_nodes(part_nodes) }
 	end
 
 	# Serialises unresolved nodes exactly as written and bound values verbatim.
@@ -273,6 +267,37 @@ class PlaceholderTemplate
 	end
 
 	private
+
+	# Splits one splittable literal node across the accumulated parts.
+	def split_literal_node!(node, separator, parts, limit)
+		remaining = node.text
+		loop do
+			can_split = limit.nil? || parts.length < limit
+			separator_index = can_split ? remaining.index(separator) : nil
+			if separator_index.nil?
+				parts.last << LiteralNode.new(remaining) unless remaining.empty?
+				break
+			end
+
+			prefix = remaining[0...separator_index]
+			parts.last << LiteralNode.new(prefix) unless prefix.empty?
+			parts << []
+			remaining = remaining[(separator_index + separator.length)..-1].to_s
+		end
+	end
+
+	# Builds a template clone over the given node list.
+	def clone_with_nodes(part_nodes)
+		self.class.new(
+			source: '',
+			allowed: @allowed,
+			context: @context,
+			allowed_filters: @allowed_filters,
+			unknown: @unknown,
+			nodes: part_nodes,
+			style: @style
+		)
+	end
 
 	# Parses canonical expressions first, then greedily lexes legacy tokens in
 	# remaining source literals. Unknown canonical expressions stay protected.
@@ -301,14 +326,8 @@ class PlaceholderTemplate
 
 		while index < @source.length
 			opening_index = @source.index('{{', index)
-			protected_block = next_liquid_protected_block(index)
-			if !protected_block.nil? && (opening_index.nil? || protected_block.begin(0) < opening_index)
-				append_literal(nodes, @source[index...protected_block.begin(0)])
-				block_name = protected_block[1]
-				closing_pattern = /\{%-?\s*end#{Regexp.escape(block_name)}\s*-?%\}/
-				closing_block = closing_pattern.match(@source, protected_block.end(0))
-				block_end = closing_block.nil? ? @source.length : closing_block.end(0)
-				nodes << LiteralNode.new(@source[protected_block.begin(0)...block_end], splittable: false)
+			block_end = consume_protected_block(nodes, index, opening_index)
+			if block_end
 				index = block_end
 				next
 			end
@@ -318,50 +337,82 @@ class PlaceholderTemplate
 				break
 			end
 
-			escaped_expression = opening_index.positive? && @source[opening_index - 1] == '\\'
-			literal_end = escaped_expression ? opening_index - 1 : opening_index
-			append_literal(nodes, @source[index...literal_end])
-			closing_index = @source.index('}}', opening_index + 2)
-			if closing_index.nil?
-				if @unknown == UNKNOWN_ERROR
-					raise ArgumentError, "Unclosed canonical placeholder in #{@context}."
-				end
-
-				nodes << LiteralNode.new(@source[opening_index..-1], splittable: false)
-				break
-			end
-
-			source_expression = @source[opening_index..(closing_index + 1)]
-			if escaped_expression
-				nodes << LiteralNode.new(source_expression, splittable: false)
-				index = closing_index + 2
-				next
-			end
-
-			inner_expression = @source[(opening_index + 2)...closing_index]
-			parts = inner_expression.split('|', -1).map(&:strip)
-			name = parts.first.to_s
-
-			if @allowed.include?(name)
-				validate_canonical_expression!(parts, source_expression)
-				filter = parts.length == 2 ? parts.last : nil
-				nodes << PlaceholderNode.new(
-					name: name,
-					filter: filter,
-					syntax: :canonical,
-					source: source_expression
-				)
-				canonical_found = true
-			elsif @unknown == UNKNOWN_ERROR
-				raise ArgumentError, "Unknown placeholder '#{name}' in #{@context}. Allowed placeholders: #{described_allowed_placeholders}."
-			else
-				nodes << LiteralNode.new(source_expression, splittable: false)
-			end
-
-			index = closing_index + 2
+			index, found = consume_canonical_expression(nodes, index, opening_index)
+			canonical_found ||= found
 		end
 
 		[nodes, canonical_found]
+	end
+
+	# Consumes one protected Liquid block (raw/comment) starting at or
+	# after `index`. Returns the new scan index, or nil when no protected
+	# block precedes the next canonical expression.
+	def consume_protected_block(nodes, index, opening_index)
+		protected_block = next_liquid_protected_block(index)
+		return nil if protected_block.nil?
+		return nil unless opening_index.nil? || protected_block.begin(0) < opening_index
+
+		append_literal(nodes, @source[index...protected_block.begin(0)])
+		block_name = protected_block[1]
+		closing_pattern = /\{%-?\s*end#{Regexp.escape(block_name)}\s*-?%\}/
+		closing_block = closing_pattern.match(@source, protected_block.end(0))
+		block_end = closing_block.nil? ? @source.length : closing_block.end(0)
+		nodes << LiteralNode.new(@source[protected_block.begin(0)...block_end], splittable: false)
+		block_end
+	end
+
+	# Consumes one `{{ ... }}` expression starting at `opening_index`.
+	# Returns `[next_index, canonical_found]`.
+	def consume_canonical_expression(nodes, index, opening_index)
+		escaped_expression = opening_index.positive? && @source[opening_index - 1] == '\\'
+		literal_end = escaped_expression ? opening_index - 1 : opening_index
+		append_literal(nodes, @source[index...literal_end])
+		closing_index = @source.index('}}', opening_index + 2)
+		return consume_unclosed_expression(nodes, opening_index) if closing_index.nil?
+
+		source_expression = @source[opening_index..(closing_index + 1)]
+		if escaped_expression
+			nodes << LiteralNode.new(source_expression, splittable: false)
+			return [closing_index + 2, false]
+		end
+
+		found = append_expression_node(nodes, opening_index, closing_index, source_expression)
+		[closing_index + 2, found]
+	end
+
+	# Handles a canonical expression without a closing `}}`.
+	def consume_unclosed_expression(nodes, opening_index)
+		raise ArgumentError, "Unclosed canonical placeholder in #{@context}." if @unknown == UNKNOWN_ERROR
+
+		nodes << LiteralNode.new(@source[opening_index..-1], splittable: false)
+		[@source.length, false]
+	end
+
+	# Appends one parsed expression as a placeholder or protected literal
+	# node. Returns true when a recognised canonical placeholder was found.
+	def append_expression_node(nodes, opening_index, closing_index, source_expression)
+		inner_expression = @source[(opening_index + 2)...closing_index]
+		parts = inner_expression.split('|', -1).map(&:strip)
+		name = parts.first.to_s
+
+		if @allowed.include?(name)
+			validate_canonical_expression!(parts, source_expression)
+			filter = parts.length == 2 ? parts.last : nil
+			nodes << PlaceholderNode.new(
+				name: name,
+				filter: filter,
+				syntax: :canonical,
+				source: source_expression
+			)
+			return true
+		end
+
+		if @unknown == UNKNOWN_ERROR
+			raise ArgumentError, "Unknown placeholder '#{name}' in #{@context}. Allowed placeholders: #{described_allowed_placeholders}."
+		end
+
+		nodes << LiteralNode.new(source_expression, splittable: false)
+		false
 	end
 
 	# Finds Liquid regions whose contents must remain invisible to the plugin.
@@ -397,25 +448,20 @@ class PlaceholderTemplate
 		index = 0
 
 		while index < text.length
-			if text[index] == '\\' && text[index + 1] == ':'
-				name = sorted_names.find { |candidate| text[(index + 2), candidate.length] == candidate }
-				unless name.nil?
-					literal << ':'
-					index += 2
-					next
-				end
+			if escaped_placeholder_name?(text, index, sorted_names)
+				literal << ':'
+				index += 2
+				next
 			end
 
-			if text[index] == ':'
-				name = sorted_names.find { |candidate| text[(index + 1), candidate.length] == candidate }
-				unless name.nil?
-					append_literal(nodes, literal)
-					literal = String.new
-					nodes << PlaceholderNode.new(name: name, filter: nil, syntax: :legacy, source: ":#{name}")
-					found = true
-					index += name.length + 1
-					next
-				end
+			name = legacy_placeholder_name_at(text, index, sorted_names)
+			unless name.nil?
+				append_literal(nodes, literal)
+				literal = String.new
+				nodes << PlaceholderNode.new(name: name, filter: nil, syntax: :legacy, source: ":#{name}")
+				found = true
+				index += name.length + 1
+				next
 			end
 
 			literal << text[index]
@@ -424,6 +470,20 @@ class PlaceholderTemplate
 
 		append_literal(nodes, literal)
 		[nodes, found]
+	end
+
+	# Detects an escaped `\:` sequence that is followed by a known name.
+	def escaped_placeholder_name?(text, index, sorted_names)
+		return false unless text[index] == '\\' && text[index + 1] == ':'
+
+		!sorted_names.find { |candidate| text[(index + 2), candidate.length] == candidate }.nil?
+	end
+
+	# Returns the placeholder name starting after `:` at one position.
+	def legacy_placeholder_name_at(text, index, sorted_names)
+		return nil unless text[index] == ':'
+
+		sorted_names.find { |candidate| text[(index + 1), candidate.length] == candidate }
 	end
 
 	def validate_canonical_expression!(parts, source_expression)

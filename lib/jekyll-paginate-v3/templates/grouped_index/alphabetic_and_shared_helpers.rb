@@ -20,6 +20,37 @@ class GroupedIndex
 		empty_groups = config['empty']
 		other_label = config['other']
 
+		grouped_items, other_items = partition_alphabetic_candidates(candidates, other_label, start_index, token_length, step_size)
+
+		if grouped_items.empty? && (other_items.empty? || !empty_groups)
+			return [] unless empty_groups
+		end
+
+		max_group_index = grouped_items.keys.max || 0
+		if max_group_index > MAXIMUM_AUTOMATIC_GROUPS
+			raise ArgumentError, "Grouped indexing implies more than #{MAXIMUM_AUTOMATIC_GROUPS} groups; alphabetic grouped indexing requires narrower ranges."
+		end
+
+		max_group_index = 1 if max_group_index.zero? && empty_groups
+
+		entries = []
+		(1..max_group_index).each do |group_index|
+			group_items = grouped_items.fetch(group_index, [])
+			next if group_items.empty? && !empty_groups
+
+			entries << alphabetic_group_entry(group_index, group_items, start_index, step_size, token_length)
+		end
+
+		if !other_label.nil? && !other_label.empty? && (!other_items.empty? || empty_groups)
+			entries << alphabetic_other_entry(other_label, other_items, entries.length + 1)
+		end
+
+		entries
+	end
+
+	# Partitions candidates into token-keyed group buckets and the
+	# non-letter "other" bucket.
+	def partition_alphabetic_candidates(candidates, other_label, start_index, token_length, step_size)
 		grouped_items = {}
 		other_items = []
 
@@ -32,95 +63,78 @@ class GroupedIndex
 
 			next if alpha_token.length < token_length
 
-			candidate_token = alpha_token[0, token_length]
-			candidate_index = alphabetic_token_to_index(candidate_token)
+			candidate_index = alphabetic_token_to_index(alpha_token[0, token_length])
 			next if candidate_index < start_index
 
 			group_index = ((candidate_index - start_index) / step_size).floor + 1
-			grouped_items[group_index] ||= []
-			grouped_items[group_index] << candidate['item']
+			(grouped_items[group_index] ||= []) << candidate['item']
 		end
 
-		if grouped_items.empty? && (other_items.empty? || !empty_groups)
-			return [] unless empty_groups
+		[grouped_items, other_items]
+	end
+
+	# Builds one alphabetic range entry for one group index.
+	def alphabetic_group_entry(group_index, group_items, start_index, step_size, token_length)
+		range_start_index = start_index + ((group_index - 1) * step_size)
+		range_end_index = range_start_index + step_size - 1
+		range_start_token = alphabetic_index_to_token(range_start_index, token_length)
+		range_end_token = alphabetic_index_to_token(range_end_index, token_length)
+
+		include_tokens = (range_start_index..range_end_index).map do |token_index|
+			alphabetic_index_to_token(token_index, token_length)
 		end
 
-		max_group_index = grouped_items.keys.max || 0
-		if max_group_index > MAXIMUM_AUTOMATIC_GROUPS
-			raise ArgumentError, "Grouped indexing implies more than #{MAXIMUM_AUTOMATIC_GROUPS} groups; alphabetic grouped indexing requires narrower ranges."
-		end
+		{
+			'filters' => {
+				@key => include_tokens.map { |token| "/^#{Regexp.escape(token)}/i" }
+			},
+			'values' => {
+				@key => range_start_token
+			},
+			'token_values' => {
+				@key => {
+					'title' => range_start_token,
+					'permalink' => range_start_token
+				}
+			},
+			'group' => {
+				'mode' => 'alphabetic',
+				'start' => range_start_token,
+				'end' => range_end_token,
+				'order' => group_index,
+				'range' => true,
+				'other' => false
+			},
+			'items' => group_items.uniq
+		}
+	end
 
-		if max_group_index.zero? && empty_groups
-			max_group_index = 1
-		end
-
-		entries = []
-
-		(1..max_group_index).each do |group_index|
-			group_items = grouped_items.fetch(group_index, [])
-			next if group_items.empty? && !empty_groups
-
-			range_start_index = start_index + ((group_index - 1) * step_size)
-			range_end_index = range_start_index + step_size - 1
-			range_start_token = alphabetic_index_to_token(range_start_index, token_length)
-			range_end_token = alphabetic_index_to_token(range_end_index, token_length)
-
-			include_tokens = (range_start_index..range_end_index).map do |token_index|
-				alphabetic_index_to_token(token_index, token_length)
-			end
-
-			entries << {
-				'filters' => {
-					@key => include_tokens.map { |token| "/^#{Regexp.escape(token)}/i" }
-				},
-				'values' => {
-					@key => range_start_token
-				},
-				'token_values' => {
-					@key => {
-						'title' => range_start_token,
-						'permalink' => range_start_token
-					}
-				},
-				'group' => {
-					'mode' => 'alphabetic',
-					'start' => range_start_token,
-					'end' => range_end_token,
-					'order' => group_index,
-					'range' => true,
-					'other' => false
-				},
-				'items' => group_items.uniq
-			}
-		end
-
-		if !other_label.nil? && !other_label.empty? && (!other_items.empty? || empty_groups)
-			entries << {
-				'filters' => {
-					@key => '/^[^a-z]/i'
-				},
-				'values' => {
-					@key => other_label
-				},
-				'token_values' => {
-					@key => {
-						'title' => other_label,
-						'permalink' => other_label
-					}
-				},
-				'group' => {
-					'mode' => 'alphabetic',
-					'start' => other_label,
-					'end' => nil,
-					'order' => (entries.length + 1),
-					'range' => true,
-					'other' => true
-				},
-				'items' => other_items.uniq
-			}
-		end
-
-		entries
+	# Builds the trailing entry for items whose value does not start with
+	# a letter.
+	def alphabetic_other_entry(other_label, other_items, order)
+		{
+			'filters' => {
+				@key => '/^[^a-z]/i'
+			},
+			'values' => {
+				@key => other_label
+			},
+			'token_values' => {
+				@key => {
+					'title' => other_label,
+					'permalink' => other_label
+				}
+			},
+			'group' => {
+				'mode' => 'alphabetic',
+				'start' => other_label,
+				'end' => nil,
+				'order' => order,
+				'range' => true,
+				'other' => true
+			},
+			'items' => other_items.uniq
+		}
 	end
 
 	# Normalises alphabetic start token and enforces max token length.
@@ -244,20 +258,29 @@ class GroupedIndex
 		expression = value.to_s.strip
 		return nil if expression.empty?
 
-		now_pattern = Regexp.escape(@now_keyword)
-		now_match = expression.match(/\A#{now_pattern}(?:\s*([+-])\s*(\d+))?\z/i)
-		unless now_match.nil?
-			offset_seconds = now_match[2].nil? ? 0 : now_match[2].to_i
-			offset_seconds = -offset_seconds if now_match[1] == '-'
-			return DateTime.now + Rational(offset_seconds, 86_400)
-		end
+		now_value = interpret_now_keyword_expression(expression)
+		return now_value unless now_value.nil?
 
-		today_pattern = Regexp.escape(@today_keyword)
-		today_match = expression.match(/\A#{today_pattern}(?:\s*([+-])\s*(\d+))?\z/i)
-		return nil if today_match.nil?
+		interpret_today_keyword_expression(expression, range_key: range_key)
+	end
 
-		offset_days = today_match[2].nil? ? 0 : today_match[2].to_i
-		offset_days = -offset_days if today_match[1] == '-'
+	# Interprets `now` keyword expressions with optional second offsets.
+	def interpret_now_keyword_expression(expression)
+		match = expression.match(/\A#{Regexp.escape(@now_keyword)}(?:\s*([+-])\s*(\d+))?\z/i)
+		return nil if match.nil?
+
+		offset_seconds = match[2].nil? ? 0 : match[2].to_i
+		offset_seconds = -offset_seconds if match[1] == '-'
+		DateTime.now + Rational(offset_seconds, 86_400)
+	end
+
+	# Interprets `today` keyword expressions with optional day offsets.
+	def interpret_today_keyword_expression(expression, range_key:)
+		match = expression.match(/\A#{Regexp.escape(@today_keyword)}(?:\s*([+-])\s*(\d+))?\z/i)
+		return nil if match.nil?
+
+		offset_days = match[2].nil? ? 0 : match[2].to_i
+		offset_days = -offset_days if match[1] == '-'
 
 		current_time = DateTime.now
 		target_date = current_time.to_date + offset_days

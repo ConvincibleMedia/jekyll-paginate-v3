@@ -40,34 +40,37 @@ class Builder
 			# Blank tokens cannot be used in permalinks or placeholder substitution.
 			next if group['token'].nil? || group['token'].empty?
 
-			next_filters = active_filters.merge(key => group['filter_value'])
-			next_values = active_values.merge(key => group['display_name'])
-			next_token_values = Utils.deep_copy(active_token_values)
-			if group['token_values'].is_a?(Hash) && !group['token_values'].empty?
-				next_token_values[key] = Utils.deep_copy(group['token_values'])
-			end
-
-			level_info = {
-				'key' => key,
-				'order' => group['order'].to_i.positive? ? group['order'].to_i : (group_index + 1),
-				'start' => group.key?('start') ? group['start'] : group['display_name'],
-				'end' => group['end'],
-				'other' => !!group['other'],
-				'range' => !!group['range']
-			}
-			next_levels = active_levels + [level_info]
-
+			next_state = entry_group_state(group, key, group_index, active_filters, active_values, active_token_values, active_levels)
 			recurse_build_entries(
 				group['items'],
 				definition,
 				depth + 1,
-				next_filters,
-				next_values,
-				next_token_values,
-				next_levels,
+				*next_state,
 				entries
 			)
 		end
+	end
+
+	# Computes the accumulated filter/value/token/level state for one group
+	# at the current recursion depth.
+	def entry_group_state(group, key, group_index, active_filters, active_values, active_token_values, active_levels)
+		next_filters = active_filters.merge(key => group['filter_value'])
+		next_values = active_values.merge(key => group['display_name'])
+		next_token_values = Utils.deep_copy(active_token_values)
+		if group['token_values'].is_a?(Hash) && !group['token_values'].empty?
+			next_token_values[key] = Utils.deep_copy(group['token_values'])
+		end
+
+		level_info = {
+			'key' => key,
+			'order' => group['order'].to_i.positive? ? group['order'].to_i : (group_index + 1),
+			'start' => group.key?('start') ? group['start'] : group['display_name'],
+			'end' => group['end'],
+			'other' => !!group['other'],
+			'range' => !!group['range']
+		}
+
+		[next_filters, next_values, next_token_values, active_levels + [level_info]]
 	end
 
 	# Resolves grouping for one index key from either grouped-range config
@@ -142,26 +145,7 @@ class Builder
 		grouped = {}
 
 		items.each do |item|
-			values = values_for_key(item, key)
-			values.each do |value|
-				token = slugify_value(value, slugify_config)
-				# Empty slugs are ignored so generated routes remain valid.
-				next if token.empty?
-
-				group = grouped[token]
-				if group.nil?
-					group = {
-						'token' => token,
-						'display_name' => value,
-						'raw_values' => [],
-						'items' => []
-					}
-					grouped[token] = group
-				end
-
-				group['raw_values'] << value unless group['raw_values'].include?(value)
-				group['items'] << item
-			end
+			accumulate_item_groups(grouped, item, key, slugify_config)
 		end
 
 		grouped.values.map do |group|
@@ -174,6 +158,25 @@ class Builder
 		end.sort_by { |group| group['token'] }
 	end
 
+	# Adds one item's values to the token-keyed grouping accumulator.
+	def accumulate_item_groups(grouped, item, key, slugify_config)
+		values_for_key(item, key).each do |value|
+			token = slugify_value(value, slugify_config)
+			# Empty slugs are ignored so generated routes remain valid.
+			next if token.empty?
+
+			group = grouped[token] ||= {
+				'token' => token,
+				'display_name' => value,
+				'raw_values' => [],
+				'items' => []
+			}
+
+			group['raw_values'] << value unless group['raw_values'].include?(value)
+			group['items'] << item
+		end
+	end
+
 	# Extracts unique scalar values for a key, including delimiter-defined
 	# string lists.
 	def values_for_key(item, key)
@@ -182,11 +185,7 @@ class Builder
 		data['collection'] = collection_label unless collection_label.nil?
 
 		values = Utils.scalar_values(@frontmatter_path.traverse(data, key)).flat_map do |value|
-			if value.is_a?(String)
-				@string_array.interpret(value, split: 0, flatten: true)
-			else
-				[value]
-			end
+			value.is_a?(String) ? @string_array.interpret(value, split: 0, flatten: true) : [value]
 		end
 
 		values.map { |value| value.to_s.strip }.reject(&:empty?).uniq
