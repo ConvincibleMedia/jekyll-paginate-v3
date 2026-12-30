@@ -297,7 +297,7 @@ class Normaliser
 			config['extension'] = template_override_hash['extension'] if template_override_hash.key?('extension')
 
 			config['items'] = normalise_items_value(config['items'])
-			config['debug'] = !!config['debug']
+			normalise_flag_settings!(config)
 			config['collection'] = normalise_collection_targets(
 				config['collection'],
 				split_delimiter: split_delimiter,
@@ -320,7 +320,7 @@ class Normaliser
 			config['layouts'] = normalise_layout_overrides(config, split_delimiter: split_delimiter)
 			apply_grouping_config!(config, split_delimiter: split_delimiter, group_indexes_override: template_override_hash['group_indexes'])
 			config['slugify'] = normalise_slugify_config(config['slugify'])
-			config['page_templates'] = build_page_templates(config['title'], config['permalink'])
+			config['page_templates'] = merge_page_template_overrides(config, template_override_hash['page_templates'])
 
 			config.delete('layout')
 			config.delete('index')
@@ -345,13 +345,13 @@ class Normaliser
 
 		# Returns canonical keys that are inherited by all templates.
 		def template_setting_keys
-			@template_setting_keys ||= %w[items filters group group_indexes sort debug per_page limit offset trail title permalink slugify collection layout].freeze
+			@template_setting_keys ||= %w[items filters group group_indexes empty num_format sort debug per_page limit offset trail title permalink slugify collection layout page_templates].freeze
 		end
 
 		# Returns template-default keys that have v3 built-in defaults when
 		# not configured globally.
 		def template_setting_built_in_default_keys
-			@template_setting_built_in_default_keys ||= %w[sort debug per_page limit offset trail title permalink slugify collection group_indexes].freeze
+			@template_setting_built_in_default_keys ||= %w[sort debug per_page limit offset trail title permalink slugify collection group_indexes empty].freeze
 		end
 
 		# Returns legacy aliases that still map into template defaults.
@@ -421,6 +421,46 @@ class Normaliser
 					'permalink' => page2_permalink.to_s
 				}
 			}
+		end
+
+		# Normalises the boolean/structural flag settings in one pass.
+		def normalise_flag_settings!(config)
+			config['debug'] = !!config['debug']
+			config['empty'] = config['empty'] != false
+			config['num_format'] = normalise_num_format(config['num_format'])
+		end
+
+		# Normalises `num_format` into a canonical spec or nil.
+		#
+		# Accepted forms:
+		# - preset name (`'en'`, `'eu'`, `'de'`, `'da'`, `'fr'`, `'space'`)
+		# - `{thousands_separator: '.', decimal_separator: ',', precision: 2}`
+		def normalise_num_format(raw_num_format)
+			return nil if raw_num_format.nil? || raw_num_format == false
+
+			if raw_num_format.is_a?(Hash)
+				spec = Utils.safe_hash(raw_num_format)
+				return {
+					'thousands_separator' => spec['thousands_separator'].to_s,
+					'decimal_separator' => spec['decimal_separator'].to_s,
+					'precision' => [spec['precision'].to_i, 0].max
+				}
+			end
+
+			preset = NUM_FORMAT_PRESETS[raw_num_format.to_s.strip.downcase]
+			return Utils.deep_copy(preset) unless preset.nil?
+
+			raise ArgumentError, "Unknown pagination num_format '#{raw_num_format}'. Expected a preset name (#{NUM_FORMAT_PRESETS.keys.sort.join(', ')}) or a {thousands_separator, decimal_separator, precision} hash."
+		end
+
+		# Merges user `page_templates` overrides over the rebuilt page1/page2
+		# defaults so a custom page-one route (for example `page/1`) or title
+		# pattern never clobbers the template's own `permalink`/`title` fallbacks.
+		def merge_page_template_overrides(config, raw_overrides)
+			Jekyll::Utils.deep_merge_hashes(
+				build_page_templates(config['title'], config['permalink']),
+				Utils.safe_hash(raw_overrides)
+			)
 		end
 
 		# Purpose: Normalises items value into canonical form.

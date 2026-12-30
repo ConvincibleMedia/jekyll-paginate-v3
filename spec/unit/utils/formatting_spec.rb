@@ -47,6 +47,42 @@ RSpec.describe Jekyll::Plugins::PaginateV3::Utils do
 		it 'does not recursively resolve placeholder syntax introduced by a value' do
 			expect(described_class.format_page_title('{{ title }} {{ num }}', ':num', 3, 3)).to eq(':num 3')
 		end
+
+		it 'formats num and max through a num_format spec' do
+			output = described_class.format_page_title(
+				'{{ title }} — {{ num }}/{{ max }}',
+				'News',
+				1200,
+				3456,
+				num_format: { 'thousands_separator' => '.', 'decimal_separator' => ',', 'precision' => 0 }
+			)
+
+			expect(output).to eq('News — 1.200/3.456')
+		end
+
+		it 'pads decimals when precision is configured' do
+			output = described_class.format_page_title(
+				'{{ num }}',
+				'News',
+				42,
+				42,
+				num_format: { 'thousands_separator' => ',', 'decimal_separator' => '.', 'precision' => 2 }
+			)
+
+			expect(output).to eq('42.00')
+		end
+	end
+
+	describe '.format_number_placeholder' do
+		it 'groups thousands and preserves sign' do
+			spec = { 'thousands_separator' => '.', 'decimal_separator' => ',', 'precision' => 0 }
+			expect(described_class.format_number_placeholder(1_234_567, spec)).to eq('1.234.567')
+			expect(described_class.format_number_placeholder(-12_345, spec)).to eq('-12.345')
+		end
+
+		it 'returns the plain number without a spec' do
+			expect(described_class.format_number_placeholder(1_234_567, nil)).to eq('1234567')
+		end
 	end
 
 	describe '.comma_delimited_array' do

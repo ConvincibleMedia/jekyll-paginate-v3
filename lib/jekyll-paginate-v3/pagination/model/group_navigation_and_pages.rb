@@ -133,7 +133,8 @@ class Model
 			base_title,
 			current_page,
 			total_pages,
-			slugifier: placeholder_slugifier(config)
+			slugifier: placeholder_slugifier(config),
+			num_format: config['num_format']
 		)
 	end
 

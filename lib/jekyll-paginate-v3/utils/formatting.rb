@@ -27,12 +27,12 @@ module Utils
 	end
 
 	# Resolves title and page-number placeholders in one non-recursive pass.
-	def self.format_page_title(pattern, title, current_page = nil, max_pages = nil, slugifier: nil)
+	def self.format_page_title(pattern, title, current_page = nil, max_pages = nil, slugifier: nil, num_format: nil)
 		values = {
 			'title' => placeholder_value(title),
-			'num' => placeholder_value(current_page.to_i)
+			'num' => placeholder_value(format_number_placeholder(current_page.to_i, num_format))
 		}
-		values['max'] = placeholder_value(max_pages.to_i) unless max_pages.nil?
+		values['max'] = placeholder_value(format_number_placeholder(max_pages.to_i, num_format)) unless max_pages.nil?
 
 		parsed_pattern = if pattern.is_a?(Support::PlaceholderTemplate)
 							pattern
@@ -44,6 +44,24 @@ module Utils
 							)
 						end
 		parsed_pattern.render(values, default_representation: :raw, slugifier: slugifier, unresolved: :error)
+	end
+
+	# Formats one integer for display using a normalised `num_format` spec
+	# (`{thousands_separator, decimal_separator, precision}`). Returns the
+	# plain string when no format is configured.
+	def self.format_number_placeholder(number, num_format)
+		return number.to_s if num_format.nil?
+
+		precision = num_format['precision'].to_i
+		thousands_separator = num_format['thousands_separator'].to_s
+		decimal_separator = num_format['decimal_separator'].to_s
+
+		absolute = number.abs
+		integer_part = absolute.to_s.reverse.gsub(/(\d{3})(?=\d)/, "\\1#{thousands_separator}").reverse
+		integer_part = "-#{integer_part}" if number.negative?
+		return integer_part if precision <= 0
+
+		"#{integer_part}#{decimal_separator}#{'0' * precision}"
 	end
 
 	# Compatibility wrapper for callers with one raw token map. Both supported

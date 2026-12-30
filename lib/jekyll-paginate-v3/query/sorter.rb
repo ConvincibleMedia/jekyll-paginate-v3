@@ -39,7 +39,13 @@ class Sorter
 			comparison.zero? ? left_index <=> right_index : comparison
 		end
 
-		indexed_items.map(&:first)
+		sorted = indexed_items.map(&:first)
+		instructions.each do |instruction|
+			next if instruction['reorder'].nil?
+
+			sorted = reorder_items(sorted, instruction, frontmatter_path)
+		end
+		sorted
 	end
 
 	# Parses `sort` config entries into normalised field instructions.
@@ -61,13 +67,14 @@ class Sorter
 				context: context
 			)
 
-			direction, empty = parse_sort_modifiers(fragments)
+			direction, empty, reorder = parse_sort_modifiers(fragments)
 
 			instruction = {
 				'field' => field_source,
 				'direction' => direction,
 				'empty' => empty
 			}
+			instruction['reorder'] = reorder unless reorder.nil?
 
 			attach_structural_field!(instruction, field_template, field_source, group_values, nested_separator) if structural
 
@@ -95,23 +102,83 @@ class Sorter
 		def parse_sort_modifiers(fragments)
 			direction = 'asc'
 			empty = 'last'
+			reorder = nil
 
 			fragments.each do |fragment|
 				token = fragment.to_s.strip.downcase
-				case token
-				when 'asc', 'ascending'
-					direction = 'asc'
-				when 'desc', 'descending'
-					direction = 'desc'
-				else
-					next unless token.start_with?('empty:')
-
-					empty_value = token.split(':', 2).last
-					empty = empty_value if %w[first last].include?(empty_value)
+				if %w[asc ascending desc descending].include?(token)
+					direction = token.start_with?('asc') ? 'asc' : 'desc'
+					next
 				end
+
+				if token =~ /\A(asc|ascending|desc|descending):(.+)\z/
+					direction = Regexp.last_match(1).start_with?('asc') ? 'asc' : 'desc'
+					style = Regexp.last_match(2)
+					reorder = style if REORDER_STYLES.include?(style)
+					next
+				end
+
+				next unless token.start_with?('empty:')
+
+				empty_value = token.split(':', 2).last
+				empty = empty_value if %w[first last].include?(empty_value)
 			end
 
-			[direction, empty]
+			[direction, empty, reorder]
+		end
+
+		REORDER_STYLES = %w[cyclic frequency zigzag].freeze
+
+		# Applies one post-sort reordering style to the already-sorted items.
+		#
+		# - `zigzag`: alternates extremes — min, max, next-min, next-max
+		# - `cyclic`: rotates the list by half — the second half leads
+		# - `frequency`: orders by descending value occurrence count,
+		#   preserving the sorted order within equal counts
+		def reorder_items(items, instruction, frontmatter_path)
+			case instruction['reorder']
+			when 'zigzag' then zigzag_reorder(items)
+			when 'cyclic' then cyclic_reorder(items)
+			when 'frequency' then frequency_reorder(items, instruction, frontmatter_path)
+			else items
+			end
+		end
+
+		def zigzag_reorder(items)
+			reordered = []
+			left = 0
+			right = items.length - 1
+			while left <= right
+				reordered << items[left]
+				left += 1
+				next if left > right
+
+				reordered << items[right]
+				right -= 1
+			end
+			reordered
+		end
+
+		def cyclic_reorder(items)
+			return items if items.length <= 1
+
+			shift = items.length / 2
+			items[shift..] + items[0...shift]
+		end
+
+		def frequency_reorder(items, instruction, frontmatter_path)
+			field = instruction['field_segments'] || instruction['field']
+			counts = Hash.new(0)
+			item_values = {}
+			items.each do |item|
+				value_key = first_field_value(item, field, frontmatter_path).to_s
+				item_values[item] = value_key
+				counts[value_key] += 1
+			end
+
+			items.each_with_index.sort_by do |item, index|
+				[-counts[item_values[item]], index]
+			end.map(&:first)
 		end
 
 		# Binds sort placeholders and stores the structural field segments on

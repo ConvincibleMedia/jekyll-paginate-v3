@@ -126,6 +126,9 @@ pagination:
   
   title: "{{ title }} - {{ num }}" # title set on index pages
   permalink: "{{ num }}" # relative to the template's permalink
+  empty: true # false consumes templates that resolve to zero items
+  num_format: # optional number format for {{ num }}/{{ max }} in titles
+  page_templates: # optional per-page overrides for title/permalink
   slugify: # how slugified placeholders are formed
     mode: default
     lowercase: true
@@ -175,6 +178,24 @@ However, PaginateV3 needs to *find* this page/document. It looks for templates a
 
 Having found a template, PaginateV3 creates index pages as required. E.g. if your settings specify 10 items to a page, and there are 15 items, it will create two index pages (for items 1–10 and 11–15).
 
+One template can also be paginated several times by giving `pagination` a *list* of configs instead of a single hash:
+
+```yaml
+pagination:
+  - enabled: true
+    items: posts
+    filters:
+      audience: devs
+    permalink: devs/{{ num }}
+  - enabled: true
+    items: posts
+    filters:
+      audience: users
+    permalink: users/{{ num }}
+```
+
+Each entry is a full pagination config and can override any template default. The first entry keeps the normal page-one behaviour (it may retain the template's own URL); later entries emit all their pages under their own `permalink` — if `page_templates.page1.permalink` is left empty for a later entry, its numbered `permalink` is used for page one too, so the sets never collide (e.g. `users/1`, `users/2`...).
+
 ### Items
 
 Pagination templates must specify what items they paginate over with the `items` key. This key uses the [Search Format](#search-format) to identify where to look for items to paginate over.
@@ -186,6 +207,7 @@ The number of items that appear per page are controlled with:
 | `per_page` | 10 | Number of items per index page, or an array where the nth value is used for page n (and the last value repeats thereafter). Example: `per_page: [5, 2, 10]` gives page sizes 5, 2, 10, 10, 10... |
 | `limit` | 0 | Include only the first X items (0 = disabled) |
 | `offset` | 0 | Skip first X items |
+| `empty` | true | When `false`, a template that resolves to zero items is consumed (deleted) instead of emitting an empty index |
 
 ### Filters
 
@@ -278,6 +300,7 @@ The syntax is `field [options]`. The options are:
 
 * direction: `asc`/`ascending` (default) or `desc`/`descending`.
 * empty handling: `empty:first` or `empty:last` (default) specifies how to handle items that lack that frontmatter entirely.
+* reorder style: appended to the direction with a colon, e.g. `date asc:zigzag`. After the normal sort the item order is reshuffled — `cyclic` rotates the list by half (the second half leads), `frequency` orders items by descending occurrence count of the sort value (most frequent first, sorted order preserved on ties), `zigzag` alternates extremes (min, max, next-min, next-max). Works with `asc:` and `desc:` alike.
 
 `sort` doesn't have to be an array, a single sort field can just be a string directly.
 
@@ -295,9 +318,31 @@ See [Grouping](/docs/group.md) for detailed readme about this feature.
 
 The `title` and `permalink` config keys determine the title/URL of index pages produced from the template. Each can use `{{ num }}` for the page number and `{{ max }}` for the total number of pages, while `title` also accepts `{{ title }}` for the original template title.
 
-Page 1 always inherits the title/permalink from the template directly, i.e. it doesn't use these formats. They apply to pages 2+.
+Page 1 inherits the title/permalink from the template directly by default, i.e. it doesn't use these formats. They apply to pages 2+. You can override either page's format with `page_templates`:
+
+```yaml
+pagination:
+  permalink: "page/{{ num }}"
+  page_templates:
+    page1:
+      permalink: "page/{{ num }}" # produces a `page/1` URL for page 1
+    page2:
+      title: "{{ title }} (page {{ num }})"
+```
 
 The permalink is resolved relative to the permalink of the template. So `permalink: "page/{{ num }}"` on a template located at `/news` would produce `news` as page 1, and `news/page/2` as page 2, etc.
+
+`num_format` makes `{{ num }}`/`{{ max }}` in titles locale-friendly (permalinks always use plain digits). Either a preset name or an explicit format hash:
+
+```yaml
+pagination:
+  num_format: eu # 1.200 — presets: en, us, eu, de, da, fr, space
+  # or:
+  num_format:
+    thousands_separator: "."
+    decimal_separator: ","
+    precision: 0 # optional decimals, e.g. 2 → 1.200,00
+```
 
 ### Placeholders
 

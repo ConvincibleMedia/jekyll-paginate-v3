@@ -109,7 +109,14 @@ module Utils
 		return false unless item.respond_to?(:data)
 		return false unless item.data.is_a?(Hash)
 
-		pagination = safe_hash(item.data['pagination'])
+		pagination = item.data['pagination']
+		if pagination.is_a?(Array)
+			return pagination.any? do |entry|
+				entry.is_a?(Hash) && (entry['template'] || entry['enabled'])
+			end
+		end
+
+		pagination = safe_hash(pagination)
 		return false if pagination.empty?
 
 		pagination['template'] || pagination['enabled']

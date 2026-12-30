@@ -11,6 +11,19 @@
   layouts can nest `paginator.items` through the group hierarchy. Accepts
   `true` or `{per_page:, levels:}` overrides; group index pages carry
   `page.pagination.group_index: true`.
+- `pagination` now accepts a list of config hashes to paginate one
+  template several times; later sets emit all pages under their own
+  `permalink` (numbered page-one routes are derived automatically).
+- `pagination.page_templates.page1`/`page2` overrides: `permalink` and
+  `title` can now be customised per page group, e.g.
+  `page1.permalink: "page/{{ num }}"` gives page 1 a `page/1`-style URL.
+- `pagination.num_format`: locale-friendly `{{ num }}`/`{{ max }}` in
+  titles via presets (`en`, `us`, `eu`, `de`, `da`, `fr`, `space`) or a
+  `{thousands_separator, decimal_separator, precision}` hash.
+- `pagination.empty: false` consumes a template that resolves to zero
+  items instead of emitting an empty index page.
+- Sort reorder styles `asc:cyclic`, `asc:frequency`, and `asc:zigzag`
+  appended to a sort direction, e.g. `date asc:zigzag`.
 
 ### Changed
 

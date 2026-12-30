@@ -160,3 +160,52 @@ RSpec.describe Jekyll::Plugins::PaginateV3::Query::Sorter do
 		expect(instructions.first['field_segments']).to eq(%w[details old-shoes name])
 	end
 end
+# frozen_string_literal: true
+
+RSpec.describe Jekyll::Plugins::PaginateV3::Query::Sorter, 'reorder styles' do
+	def build_item(data)
+		SorterTestItem.new(data, nil)
+	end
+
+	def apply_sort(items, sort_definition)
+		described_class.apply(
+			items,
+			sort_definition,
+			nested_separator: '.',
+			equivalents: [],
+			split_delimiter: ','
+		)
+	end
+
+	def titles(items)
+		items.map { |item| item.data['title'] }
+	end
+
+	it 'parses reorder styles from direction modifiers' do
+		instructions = described_class.parse('title asc:zigzag, priority desc:frequency')
+		expect(instructions[0]['direction']).to eq('asc')
+		expect(instructions[0]['reorder']).to eq('zigzag')
+		expect(instructions[1]['direction']).to eq('desc')
+		expect(instructions[1]['reorder']).to eq('frequency')
+	end
+
+	it 'alternates extremes with zigzag' do
+		items = (1..5).map { |n| build_item('title' => format('%02d', n)) }
+		expect(titles(apply_sort(items, 'title asc:zigzag'))).to eq(%w[01 05 02 04 03])
+	end
+
+	it 'rotates by half with cyclic' do
+		items = (1..5).map { |n| build_item('title' => format('%02d', n)) }
+		expect(titles(apply_sort(items, 'title asc:cyclic'))).to eq(%w[03 04 05 01 02])
+	end
+
+	it 'orders by descending value frequency, preserving sorted order on ties' do
+		items = [
+			build_item({ 'title' => 'a1', 'group' => 'x' }),
+			build_item({ 'title' => 'a2', 'group' => 'x' }),
+			build_item({ 'title' => 'b1', 'group' => 'y' }),
+			build_item({ 'title' => 'a3', 'group' => 'x' })
+		]
+		expect(titles(apply_sort(items, 'group asc:frequency'))).to eq(%w[a1 a2 a3 b1])
+	end
+end

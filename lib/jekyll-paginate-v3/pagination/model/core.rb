@@ -81,20 +81,25 @@ class Model
 		enabled_templates = []
 		disabled_templates = 0
 		templates.each do |template|
-			next unless template.data['pagination'].is_a?(Hash)
+			pagination_sources = template_pagination_sources(template)
+			next if pagination_sources.empty?
 
-			template_pagination_source = Utils.safe_hash(template.data['pagination'])
-			template_pagination = merged_template_pagination_config(template, template_pagination_source)
-			template_config = Config::Normaliser.normalise_template_config(@site_config, template_pagination)
-			template_log_lambda = scoped_log_lambda(template_config['debug'])
-			unless template_config['enabled']
+			enabled_sets = pagination_sources.filter_map do |source|
+				template_pagination = merged_template_pagination_config(template, source)
+				template_config = Config::Normaliser.normalise_template_config(@site_config, template_pagination)
+				next nil unless template_config['enabled']
+
+				[template_config, source]
+			end
+			template_log_lambda = scoped_log_lambda(enabled_sets.empty? ? nil : enabled_sets.first.first['debug'])
+			if enabled_sets.empty?
 				disabled_templates += 1
 				with_log_lambda(template_log_lambda) do
 					log("Skipping template '#{Utils.relative_item_path(template)}' because merged `pagination.enabled` is false.", 'debug')
 				end
 				next
 			end
-			enabled_templates << [template, template_config, template_pagination_source, template_log_lambda]
+			enabled_templates << [template, enabled_sets, template_log_lambda]
 		end
 
 		[enabled_templates, disabled_templates]
@@ -104,11 +109,13 @@ class Model
 	# the number of templates processed.
 	def process_enabled_templates(enabled_templates)
 		processed = 0
-		enabled_templates.each do |template, template_config, template_pagination_source, template_log_lambda|
+		enabled_templates.each do |template, enabled_sets, template_log_lambda|
 			with_log_lambda(template_log_lambda) do
-				log("Paginating template '#{Utils.relative_item_path(template)}' with items=#{template_config['items']} filters=#{template_config['filters']}.", 'debug')
+				enabled_sets.map(&:first).each do |template_config|
+					log("Paginating template '#{Utils.relative_item_path(template)}' with items=#{template_config['items']} filters=#{template_config['filters']}.", 'debug')
+				end
 				begin
-					template_pagination_report = paginate_template(template, template_config, template_pagination_source)
+					template_pagination_report = paginate_template(template, enabled_sets)
 					record_template_search_report_totals(template, template_pagination_report)
 				rescue StandardError => error
 					log("Template '#{Utils.relative_item_path(template)}' failed: #{error.class}: #{error.message}", 'error')
@@ -399,13 +406,38 @@ class Model
 		return 'invalid_data' unless item.respond_to?(:data)
 		return 'invalid_data' unless item.data.is_a?(Hash)
 
-		pagination = Utils.safe_hash(item.data['pagination'])
+		pagination = item.data['pagination']
+		return template_set_discovery_state(item, pagination) if pagination.is_a?(Array)
+
+		pagination = Utils.safe_hash(pagination)
 		return 'missing_pagination' if pagination.empty?
 		return 'disabled' unless pagination['enabled']
 
 		item.data['pagination'] = pagination
 		item.data['pagination']['template'] = true
 		'enabled'
+	end
+
+	# Categorises a template whose `pagination` frontmatter is a list of
+	# independent pagination configs (multiple paginations per template).
+	def template_set_discovery_state(item, pagination_list)
+		entries = pagination_list.map { |entry| Utils.safe_hash(entry) }.reject(&:empty?)
+		return 'missing_pagination' if entries.empty?
+		return 'disabled' unless entries.any? { |entry| entry['enabled'] }
+
+		entries.each { |entry| entry['template'] = true }
+		item.data['pagination'] = entries
+		'enabled'
+	end
+
+	# Returns the list of `pagination` config hashes attached to one template:
+	# one element for the common single hash form, every entry for a list form.
+	def template_pagination_sources(template)
+		pagination = template.data['pagination']
+		return pagination.map { |entry| Utils.safe_hash(entry) }.reject(&:empty?) if pagination.is_a?(Array)
+		return [] unless pagination.is_a?(Hash)
+
+		[Utils.safe_hash(pagination)]
 	end
 
 	# Provides an implicit v1 migration path when old `paginate` config

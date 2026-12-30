@@ -45,6 +45,17 @@ module Config
 	# must produce a route key rather than bypassing character filtering.
 	SLUGIFY_MODES = %w[default ascii latin].freeze
 
+	# Named `num_format` presets for i18n-friendly page numbers in titles.
+	NUM_FORMAT_PRESETS = {
+		'en' => { 'thousands_separator' => ',', 'decimal_separator' => '.', 'precision' => 0 },
+		'us' => { 'thousands_separator' => ',', 'decimal_separator' => '.', 'precision' => 0 },
+		'eu' => { 'thousands_separator' => '.', 'decimal_separator' => ',', 'precision' => 0 },
+		'de' => { 'thousands_separator' => '.', 'decimal_separator' => ',', 'precision' => 0 },
+		'da' => { 'thousands_separator' => '.', 'decimal_separator' => ',', 'precision' => 0 },
+		'fr' => { 'thousands_separator' => ' ', 'decimal_separator' => ',', 'precision' => 0 },
+		'space' => { 'thousands_separator' => ' ', 'decimal_separator' => ',', 'precision' => 0 }
+	}.freeze
+
 	DEFAULTS = {
 		'enabled' => true,
 		'compatibility' => nil,
@@ -72,6 +83,8 @@ module Config
 		'layouts' => [],
 		'group' => nil,
 		'group_indexes' => false,
+		'empty' => true,
+		'num_format' => nil,
 		'slugify' => {
 			'mode' => 'default',
 			'lowercase' => true

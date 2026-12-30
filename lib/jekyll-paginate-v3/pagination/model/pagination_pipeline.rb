@@ -12,50 +12,57 @@ class Model
 
 	private
 	
-	def paginate_template(template, config, template_pagination_source)
+	def paginate_template(template, config_sets)
 		item_exclusions = pagination_item_exclusions_for_template(template)
 		template_route = template_first_page_url(template)
-		variants = expand_template_variants(
-			template,
-			config,
-			template_route: template_route,
-			template_pagination_source: template_pagination_source,
-			item_exclusions: item_exclusions
-		)
-		if variants.empty?
-			@remove_item_lambda.call(template)
-			log("Template '#{Utils.relative_item_path(template)}': grouping/layout expansion produced no variants; consumed template without emitting indexes.", 'debug')
-			return {
-				'paginated_items' => 0,
-				'indexes' => 0
-			}
-		end
 
 		total_paginated_items = 0
 		total_indexes = 0
 		collection_replacement_state = nil
 		page_one_by_signature = {}
+		variants_emitted = false
 
-		variants.each_with_index do |variant, variant_index|
-			variant_template = variant['template']
-			variant_config = variant['config']
-			retain_allowed = variant['retain_source'] || (variants.one? && variant_index.zero?)
-			retain_page_one = retain_allowed && retain_source_template_as_page_one?(template, variant_config)
-			variant_report = paginate_template_variant(
-				variant_template,
-				variant_config,
-				remove_source_template: variant['owns_source_template'] && !retain_page_one,
-				retain_page_one: retain_page_one,
-				route_base: variant['route_base'],
-				route_path: variant['route_path'],
-				item_exclusions: item_exclusions,
-				items_override: group_index_items_override(variant, page_one_by_signature),
-				collection_replacement_state: collection_replacement_state
+		config_sets.each_with_index do |(config, template_pagination_source), set_index|
+			variants = expand_template_variants(
+				template,
+				config,
+				template_route: template_route,
+				template_pagination_source: template_pagination_source,
+				item_exclusions: item_exclusions
 			)
-			page_one_by_signature[variant['signature']] = variant_report['page_one'] if variant['signature']
-			collection_replacement_state = variant_report['collection_replacement_state']
-			total_paginated_items += variant_report['paginated_items'].to_i
-			total_indexes += variant_report['indexes'].to_i
+			if variants.empty?
+				log("Template '#{Utils.relative_item_path(template)}' set #{set_index + 1}: grouping/layout expansion produced no variants.", 'debug')
+				next
+			end
+			variants_emitted = true
+
+			variants.each_with_index do |variant, variant_index|
+				variant_template = variant['template']
+				variant_config = variant['config']
+				ensure_distinct_page_one_route!(variant_config) if set_index.positive?
+				retain_allowed = set_index.zero? && (variant['retain_source'] || (variants.one? && variant_index.zero?))
+				retain_page_one = retain_allowed && retain_source_template_as_page_one?(template, variant_config)
+				variant_report = paginate_template_variant(
+					variant_template,
+					variant_config,
+					remove_source_template: set_index.zero? && variant['owns_source_template'] && !retain_page_one,
+					retain_page_one: retain_page_one,
+					route_base: variant['route_base'],
+					route_path: variant['route_path'],
+					item_exclusions: item_exclusions,
+					items_override: group_index_items_override(variant, page_one_by_signature),
+					collection_replacement_state: collection_replacement_state
+				)
+				page_one_by_signature[variant['signature']] = variant_report['page_one'] if variant['signature']
+				collection_replacement_state = variant_report['collection_replacement_state']
+				total_paginated_items += variant_report['paginated_items'].to_i
+				total_indexes += variant_report['indexes'].to_i
+			end
+		end
+
+		unless variants_emitted
+			@remove_item_lambda.call(template)
+			log("Template '#{Utils.relative_item_path(template)}': grouping/layout expansion produced no variants; consumed template without emitting indexes.", 'debug')
 		end
 
 		{
@@ -92,14 +99,26 @@ class Model
 	# Runs pagination for one already-expanded template variant.
 	def paginate_template_variant(template, config, remove_source_template:, retain_page_one:, route_base:, route_path:, item_exclusions:, items_override: nil, collection_replacement_state:)
 		template_path = Utils.relative_item_path(template)
-		emission_template = retain_page_one ? clone_template_for_emission(template) : template
-		replace_item_resolution_source!(template, emission_template) if retain_page_one
 		split_delimiter = config.key?('split') ? config['split'] : @split_delimiter
 		sorted_items = if items_override.nil?
 						resolve_sorted_items(template_path, config, split_delimiter, item_exclusions)
 					else
 						apply_item_windowing(items_override, config, template_path)
 					end
+
+		if sorted_items.empty? && config['empty'] == false
+			@remove_item_lambda.call(template) if remove_source_template || retain_page_one
+			log("Template '#{template_path}': no items and `empty: false`; consumed template without emitting indexes.", 'debug')
+			return {
+				'paginated_items' => 0,
+				'indexes' => 0,
+				'page_one' => nil,
+				'collection_replacement_state' => collection_replacement_state
+			}
+		end
+
+		emission_template = retain_page_one ? clone_template_for_emission(template) : template
+		replace_item_resolution_source!(template, emission_template) if retain_page_one
 
 		page_windows = Utils.build_pagination_windows(sorted_items.length, config['per_page'])
 		total_pages = page_windows.length
@@ -126,6 +145,31 @@ class Model
 			'page_one' => generated_pages.first,
 			'collection_replacement_state' => collection_replacement_state
 		}
+	end
+
+	# Multiple paginations on one template share its route. When a later
+	# config set leaves `page_templates.page1.permalink` empty, fall back to
+	# the set's numbered permalink so page one lands on `page/1`-style
+	# routes instead of colliding with the first set's page one.
+	def ensure_distinct_page_one_route!(variant_config)
+		page_templates = Utils.safe_hash(variant_config['page_templates'])
+		page_one_template = Utils.safe_hash(page_templates['page1'])
+		return unless page_one_template['permalink'].to_s.strip.empty?
+
+		page_one_template['permalink'] = variant_config['permalink']
+		page_templates['page1'] = page_one_template
+		variant_config['page_templates'] = page_templates
+
+		bound_templates = variant_config['_placeholder_templates']
+		return if bound_templates.nil?
+
+		bound_templates['page_templates'] ||= {}
+		bound_templates['page_templates']['page1'] ||= {}
+		bound_templates['page_templates']['page1']['permalink'] = Utils.placeholder_template(
+			variant_config['permalink'],
+			allowed: %w[num max],
+			context: 'pagination page1 permalink'
+		)
 	end
 
 	# Collects the emitted page-one objects of a group-index variant's
