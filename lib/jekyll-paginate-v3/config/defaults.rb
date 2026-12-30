@@ -71,6 +71,7 @@ module Config
 		'layout' => nil,
 		'layouts' => [],
 		'group' => nil,
+		'group_indexes' => false,
 		'slugify' => {
 			'mode' => 'default',
 			'lowercase' => true

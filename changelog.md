@@ -3,6 +3,15 @@
 
 ## Unreleased
 
+### Added
+
+- `pagination.group_indexes`: opt-in group index pages. When enabled, the
+  pagination template and every intermediate group level emit index pages
+  that paginate over the page-one pages of the groups beneath them, so
+  layouts can nest `paginator.items` through the group hierarchy. Accepts
+  `true` or `{per_page:, levels:}` overrides; group index pages carry
+  `page.pagination.group_index: true`.
+
 ### Changed
 
 - Development Ruby pin bumped to 3.4.13 (CVE-2026-132825);

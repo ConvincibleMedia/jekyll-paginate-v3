@@ -318,8 +318,7 @@ class Normaliser
 				sort_explicitly_set: sort_explicitly_set
 			)
 			config['layouts'] = normalise_layout_overrides(config, split_delimiter: split_delimiter)
-			group_source = normalise_legacy_group_source(config, split_delimiter: split_delimiter)
-			config['group'] = normalise_group_entries(group_source, split_delimiter: split_delimiter)
+			apply_grouping_config!(config, split_delimiter: split_delimiter, group_indexes_override: template_override_hash['group_indexes'])
 			config['slugify'] = normalise_slugify_config(config['slugify'])
 			config['page_templates'] = build_page_templates(config['title'], config['permalink'])
 
@@ -346,13 +345,13 @@ class Normaliser
 
 		# Returns canonical keys that are inherited by all templates.
 		def template_setting_keys
-			@template_setting_keys ||= %w[items filters group sort debug per_page limit offset trail title permalink slugify collection layout].freeze
+			@template_setting_keys ||= %w[items filters group group_indexes sort debug per_page limit offset trail title permalink slugify collection layout].freeze
 		end
 
 		# Returns template-default keys that have v3 built-in defaults when
 		# not configured globally.
 		def template_setting_built_in_default_keys
-			@template_setting_built_in_default_keys ||= %w[sort debug per_page limit offset trail title permalink slugify collection].freeze
+			@template_setting_built_in_default_keys ||= %w[sort debug per_page limit offset trail title permalink slugify collection group_indexes].freeze
 		end
 
 		# Returns legacy aliases that still map into template defaults.
@@ -455,6 +454,56 @@ class Normaliser
 				'before' => [trail['before'].to_i, 0].max,
 				'after' => [trail['after'].to_i, 0].max
 			}
+		end
+
+		# Normalises the grouped-expansion config keys together. When
+		# `group_indexes` is configured at this level, its raw value is
+		# normalised directly so hash form implies enabled; otherwise the
+		# already-normalised inherited value is preserved.
+		def apply_grouping_config!(config, split_delimiter:, group_indexes_override: nil)
+			group_source = normalise_legacy_group_source(config, split_delimiter: split_delimiter)
+			config['group'] = normalise_group_entries(group_source, split_delimiter: split_delimiter)
+			raw_group_indexes = group_indexes_override.nil? ? config['group_indexes'] : group_indexes_override
+			config['group_indexes'] = normalise_group_indexes(raw_group_indexes)
+		end
+
+		# Normalises opt-in group-index config into canonical form.
+		#
+		# Accepts:
+		# - `true`/`false` to toggle the feature
+		# - Hash form `{ enabled:, per_page:, levels: }` where `levels` maps a
+		#   group key name or 1-based depth (`'category'`, `'1'`, `'root'`)
+		#   to a per-page override
+		#
+		# A `nil` per-page override keeps the template's own `per_page`.
+		def normalise_group_indexes(raw_group_indexes)
+			case raw_group_indexes
+			when nil
+				return { 'enabled' => false, 'per_page' => nil, 'levels' => {} }
+			when true, false
+				return { 'enabled' => raw_group_indexes, 'per_page' => nil, 'levels' => {} }
+			end
+
+			group_indexes = Utils.safe_hash(raw_group_indexes)
+			per_page = normalise_group_index_page_size(group_indexes['per_page'])
+			levels = Utils.safe_hash(group_indexes['levels']).each_with_object({}) do |(key, value), memo|
+				page_size = normalise_group_index_page_size(value)
+				memo[key.to_s] = page_size unless page_size.nil? || key.to_s.strip.empty?
+			end
+			{
+				'enabled' => group_indexes.key?('enabled') ? !!group_indexes['enabled'] : true,
+				'per_page' => per_page,
+				'levels' => levels
+			}
+		end
+
+		# Normalises one optional group-index page size; nil keeps the
+		# template `per_page` fallback.
+		def normalise_group_index_page_size(value)
+			return nil if value.nil?
+
+			page_size = value.to_i
+			page_size.positive? ? page_size : nil
 		end
 
 		# Normalises per-page configuration.

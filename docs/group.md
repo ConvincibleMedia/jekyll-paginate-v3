@@ -70,6 +70,49 @@ pagination:
 ```
 
 
+### Group Indexes
+
+Grouping normally expands a template into leaf index pages only — each leaf paginates the items in its group. Setting `group_indexes` additionally emits an index page for the template itself and for every intermediate group level; each of those *group indexes* paginates over the page-one pages of the groups directly beneath it:
+
+```yaml
+pagination:
+  items: products
+  group: category, subcategory
+  group_indexes: true
+```
+
+With `permalink: catalogue/:category/:subcategory page/:num` this produces:
+
+```text
+/catalogue/                          paginates the category index pages
+/catalogue/books/                    paginates the subcategory index pages
+/catalogue/books/hardback/           paginates the source items (as before)
+```
+
+Because a group index's items are themselves generated pages, layouts can inspect each child's paginator directly:
+
+```liquid
+{% for category in paginator.items %}
+  {{ category.title }}
+  {% for subcategory in category.paginator.items %}
+    {{ subcategory.title }}
+  {% endfor %}
+{% endfor %}
+```
+
+Group index pages carry `page.pagination.group_index: true`. The hash form accepts a default `per_page` for group indexes plus optional per-level overrides keyed by group key name or 1-based depth (`root` addresses the template's own index); `pagination.per_page` continues to control the leaf indexes:
+
+```yaml
+pagination:
+  group: category, subcategory
+  group_indexes:
+    per_page: 5
+    levels:
+      category: 10
+      root: 20
+```
+
+
 ### Group Navigation
 
 When you split pagination by group, the `paginator` object on the resulting index pages gains the `groups` and `group` properties. These allow you to navigate between the groups.

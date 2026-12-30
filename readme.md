@@ -15,6 +15,7 @@ Flexible and configurable pagination for Jekyll 3.9+.
 * Paginate pages or collection documents.
 * Filter items by any frontmatter key (including nested keys).
 * Group index pages by any frontmatter key (e.g. group by category).
+* Optional intermediate group indexes: each level of a grouped hierarchy can paginate over the pages of the groups beneath it.
 * Generate pagination templates automatically from config.
 
 Like previous versions, to use pagination you must create "templates":
@@ -286,6 +287,8 @@ If you set `group`, then rather than paginating over all the `items` together, t
 
 This is the successor to, and generalisation of, V2's AutoPages feature, along with [Generated Templates](#generated-templates).
 
+Setting `group_indexes: true` additionally emits index pages for the template itself and every intermediate group level, each paginating over the page-one pages of the groups beneath it. See [Group Indexes](/docs/group.md#group-indexes) for details and per-level `per_page` overrides.
+
 See [Grouping](/docs/group.md) for detailed readme about this feature.
 
 ### Title and Permalink
@@ -424,6 +427,7 @@ The default `self, shadow` means that page 1 remains a true member of the origin
 
 * `base`: resolved route of the original template before pagination group/layout paths are added, for example `/articles`.
 * `path`: final resolved route fragment added by grouping and numbered pagination, without leading or trailing slashes, e.g. `page/2`.
+* `group_index`: `true` on group index pages emitted by [`group_indexes`](/docs/group.md#group-indexes); leaf index pages do not set it.
 
 `paginator` gains additional properties if [Grouping](/docs/group.md#group-navigation) is active.
 

@@ -34,21 +34,25 @@ class Model
 		total_paginated_items = 0
 		total_indexes = 0
 		collection_replacement_state = nil
-		retain_page_one = variants.one? && retain_source_template_as_page_one?(template, variants.first['config'])
+		page_one_by_signature = {}
 
 		variants.each_with_index do |variant, variant_index|
 			variant_template = variant['template']
 			variant_config = variant['config']
+			retain_allowed = variant['retain_source'] || (variants.one? && variant_index.zero?)
+			retain_page_one = retain_allowed && retain_source_template_as_page_one?(template, variant_config)
 			variant_report = paginate_template_variant(
 				variant_template,
 				variant_config,
-				remove_source_template: variant_index.zero? && !retain_page_one,
+				remove_source_template: variant['owns_source_template'] && !retain_page_one,
 				retain_page_one: retain_page_one,
 				route_base: variant['route_base'],
 				route_path: variant['route_path'],
 				item_exclusions: item_exclusions,
+				items_override: group_index_items_override(variant, page_one_by_signature),
 				collection_replacement_state: collection_replacement_state
 			)
+			page_one_by_signature[variant['signature']] = variant_report['page_one'] if variant['signature']
 			collection_replacement_state = variant_report['collection_replacement_state']
 			total_paginated_items += variant_report['paginated_items'].to_i
 			total_indexes += variant_report['indexes'].to_i
@@ -86,12 +90,16 @@ class Model
 	end
 
 	# Runs pagination for one already-expanded template variant.
-	def paginate_template_variant(template, config, remove_source_template:, retain_page_one:, route_base:, route_path:, item_exclusions:, collection_replacement_state:)
+	def paginate_template_variant(template, config, remove_source_template:, retain_page_one:, route_base:, route_path:, item_exclusions:, items_override: nil, collection_replacement_state:)
 		template_path = Utils.relative_item_path(template)
 		emission_template = retain_page_one ? clone_template_for_emission(template) : template
 		replace_item_resolution_source!(template, emission_template) if retain_page_one
 		split_delimiter = config.key?('split') ? config['split'] : @split_delimiter
-		sorted_items = resolve_sorted_items(template_path, config, split_delimiter, item_exclusions)
+		sorted_items = if items_override.nil?
+						resolve_sorted_items(template_path, config, split_delimiter, item_exclusions)
+					else
+						apply_item_windowing(items_override, config, template_path)
+					end
 
 		page_windows = Utils.build_pagination_windows(sorted_items.length, config['per_page'])
 		total_pages = page_windows.length
@@ -115,8 +123,17 @@ class Model
 		{
 			'paginated_items' => sorted_items.length,
 			'indexes' => generated_pages.length,
+			'page_one' => generated_pages.first,
 			'collection_replacement_state' => collection_replacement_state
 		}
+	end
+
+	# Collects the emitted page-one objects of a group-index variant's
+	# children so the parent can paginate over them.
+	def group_index_items_override(variant, page_one_by_signature)
+		return nil unless variant['group_index']
+
+		Utils.arrayify(variant['child_signatures']).map { |signature| page_one_by_signature[signature] }.compact
 	end
 
 	# Resolves, filters, sorts and windows the candidate item set for one
@@ -151,6 +168,12 @@ class Model
 		log("Template '#{template_path}': sorted #{sorted_items.length} item(s) by #{config['sort']} before offset.", 'debug')
 		log_item_path_sample("Template '#{template_path}': sorted item sample", sorted_items)
 
+		apply_item_windowing(sorted_items, config, template_path)
+	end
+
+	# Applies offset/limit windowing to one resolved item list; shared by
+	# source-item resolution and group-index item overrides.
+	def apply_item_windowing(sorted_items, config, template_path)
 		offset = [config['offset'].to_i, 0].max
 		sorted_items = sorted_items.drop(offset)
 		log("Template '#{template_path}': #{sorted_items.length} item(s) after offset=#{offset}.", 'debug')

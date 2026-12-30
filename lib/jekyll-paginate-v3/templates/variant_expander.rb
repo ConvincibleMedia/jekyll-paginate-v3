@@ -286,6 +286,7 @@ class VariantExpander
 	# Builds concrete template/config variants for grouped and layout entries.
 	def build_variants(layout_entries)
 		variants = []
+		source_template_claimed = false
 		base_template_snapshot = clone_template(@template)
 
 		layout_entries.each do |layout_name|
@@ -305,8 +306,12 @@ class VariantExpander
 				grouped_entries = build_group_entries(filtered_items_for_grouping, group_entries)
 				next if grouped_entries.empty?
 
-				grouped_entries.each do |entry|
-					variant_template = variants.empty? ? @template : clone_template(@template)
+				entries = expand_group_index_entries(grouped_entries, group_entries.length, layout_state['config'])
+				entries.each do |entry|
+					entry['owns_source_template'] &&= !source_template_claimed
+					source_template_claimed ||= entry['owns_source_template']
+					owns_template = entry['owns_source_template']
+					variant_template = owns_template ? @template : clone_template(@template)
 					reset_template_from_snapshot!(variant_template, base_template_snapshot)
 					apply_layout_override!(variant_template, layout_name)
 
@@ -322,6 +327,7 @@ class VariantExpander
 	# cloned template, binds the variant config, and returns the payload.
 	def build_entry_variant(variant_template, entry, layout_config, layout_name, group_keys)
 		variant_config = Utils.deep_copy(layout_config)
+		apply_group_index_config!(variant_config, entry)
 		token_maps = build_token_maps(
 			entry,
 			slugify_config: Utils.safe_hash(variant_config['slugify']),
@@ -334,7 +340,7 @@ class VariantExpander
 		apply_token_overrides_to_template!(
 			variant_template,
 			group_placeholder_values,
-			grouped_template_permalink: resolved_grouped_template_permalink(grouped_permalink, group_placeholder_values)
+			grouped_template_permalink: resolved_entry_template_permalink(grouped_permalink, group_placeholder_values, entry)
 		)
 		apply_group_metadata_to_template!(
 			variant_template,
@@ -344,7 +350,7 @@ class VariantExpander
 			compatibility_mode: variant_config['compatibility']
 		)
 
-		finalise_variant_config!(variant_config, entry, grouped_permalink, group_placeholder_values, group_keys)
+		finalise_variant_config!(variant_config, entry, grouped_permalink, group_placeholder_values, variant_group_keys(entry, group_keys))
 		apply_variant_pagination_payload!(variant_template, variant_config)
 
 		{
@@ -355,12 +361,135 @@ class VariantExpander
 				route_base,
 				base_template_permalink(variant_template),
 				compatibility_mode: variant_config['compatibility']
-			)
+			),
+			'signature' => entry['signature'],
+			'group_index' => !!entry['group_index'],
+			'child_signatures' => entry['child_signatures'] || [],
+			'owns_source_template' => !!entry['owns_source_template'],
+			'retain_source' => !!entry['retain_source']
 		}
 	end
 
+	# Applies group-index specific config to one internal-node variant: page
+	# size override and the public `pagination.group_index` marker.
+	def apply_group_index_config!(variant_config, entry)
+		return unless entry['group_index']
+
+		page_size = group_index_page_size(variant_config['group_indexes'], entry)
+		variant_config['per_page'] = page_size unless page_size.nil?
+		variant_config['group_index'] = true
+	end
+
+	# Resolves the configured per-page override for one group-index node.
+	# `levels` may be keyed by group key name, 1-based depth, or 'root'.
+	def group_index_page_size(group_indexes_config, entry)
+		group_indexes = Utils.safe_hash(group_indexes_config)
+		levels = Utils.safe_hash(group_indexes['levels'])
+		key = entry['depth'].to_i.zero? ? 'root' : Utils.safe_hash(entry['levels'].last)['key'].to_s
+		value = levels[key] || levels[entry['depth'].to_s] || group_indexes['per_page']
+		return nil if value.nil?
+
+		value.to_i.positive? ? value.to_i : nil
+	end
+
+	# Group placeholders available on one variant; internal nodes only see
+	# their prefix keys.
+	def variant_group_keys(entry, group_keys)
+		return group_keys unless entry['group_index']
+
+		grouped_permalink_keys(entry)
+	end
+
+	# Resolves the grouped template permalink for one variant, truncating
+	# deeper-level placeholder segments for internal group-index nodes.
+	def resolved_entry_template_permalink(grouped_permalink, group_placeholder_values, entry)
+		return resolved_grouped_template_permalink(grouped_permalink, group_placeholder_values) unless entry['group_index']
+
+		resolved = resolved_grouped_template_permalink(grouped_permalink, group_placeholder_values, unresolved: :preserve)
+		truncate_group_index_permalink(resolved)
+	end
+
+	# Drops the route at the first path segment still holding an unresolved
+	# deeper-level placeholder (canonical `{{ x }}` or legacy `:x`).
+	def truncate_group_index_permalink(path)
+		return nil if path.nil?
+
+		path.split('/', -1).take_while { |segment| !segment.match?(/[{]{2}|\A:[a-zA-Z_]/) }.join('/')
+	end
+
+	# Expands grouped leaf entries into the emission-ordered entry list. When
+	# group indexes are enabled, internal tree nodes (including the root)
+	# become entries whose paginated items are their children's page-one
+	# objects; entries are ordered deepest-first so children emit before
+	# parents.
+	def expand_group_index_entries(grouped_entries, max_depth, config)
+		grouped_entries.each { |entry| annotate_leaf_entry(entry, max_depth) }
+		unless group_indexes_enabled?(config) && max_depth.positive?
+			grouped_entries.first['owns_source_template'] = true unless grouped_entries.empty?
+			return grouped_entries
+		end
+
+		internal_nodes = internal_group_nodes(grouped_entries, max_depth)
+		entries = (internal_nodes + grouped_entries).sort_by.with_index { |entry, index| [-entry['depth'], index] }
+		root = entries.find { |entry| entry['depth'].zero? }
+		root['owns_source_template'] = true
+		root['retain_source'] = true
+		entries
+	end
+
+	# Marks one leaf entry with its tree metadata for emission bookkeeping.
+	def annotate_leaf_entry(entry, max_depth)
+		entry['depth'] = max_depth
+		entry['signature'] = group_entry_signature(Utils.arrayify(entry['levels']), entry)
+		entry['group_index'] = false
+		entry['child_signatures'] = []
+	end
+
+	# Builds the deduplicated internal tree nodes (one per unique level
+	# prefix, including the depth-0 root) and wires child signatures.
+	def internal_group_nodes(grouped_entries, max_depth)
+		nodes = {}
+		grouped_entries.each do |entry|
+			levels = Utils.arrayify(entry['levels'])
+			(0...max_depth).each do |depth|
+				prefix_levels = levels[0...depth]
+				signature = group_entry_signature(prefix_levels, entry)
+				node = nodes[signature] ||= internal_group_entry(entry, prefix_levels, depth, signature)
+				child_signature = group_entry_signature(levels[0..depth], entry)
+				node['child_signatures'] << child_signature unless node['child_signatures'].include?(child_signature)
+			end
+		end
+		nodes.values
+	end
+
+	# Builds the internal-node entry for one level prefix: values, filters
+	# and token maps restricted to the prefix keys.
+	def internal_group_entry(entry, prefix_levels, depth, signature)
+		prefix_keys = prefix_levels.map { |level| level['key'].to_s }
+		{
+			'filters' => Utils.safe_hash(entry['filters']).slice(*prefix_keys),
+			'values' => Utils.safe_hash(entry['values']).slice(*prefix_keys),
+			'token_values' => Utils.safe_hash(entry['token_values']).slice(*prefix_keys),
+			'levels' => Utils.deep_copy(prefix_levels),
+			'group_index' => true,
+			'depth' => depth,
+			'signature' => signature,
+			'child_signatures' => []
+		}
+	end
+
+	# Stable node identity for one entry (or prefix), keyed by level values.
+	def group_entry_signature(levels, entry)
+		levels.map { |level| "#{level['key']}=#{entry.dig('values', level['key'])}" }.join('|')
+	end
+
+	# Returns true when group indexes are enabled on the variant config.
+	def group_indexes_enabled?(config)
+		Utils.safe_hash(config['group_indexes'])['enabled'] == true
+	end
+
 	# Resolves grouped placeholders in the grouped template permalink part.
-	def resolved_grouped_template_permalink(grouped_permalink, group_placeholder_values)
+	def resolved_grouped_template_permalink(grouped_permalink, group_placeholder_values, unresolved: :error)
 		return nil if grouped_permalink.nil?
 
 		resolve_group_placeholders(
@@ -368,7 +497,8 @@ class VariantExpander
 			group_placeholder_values,
 			default_representation: :slugify,
 			context: 'grouped template permalink',
-			allowed_filters: permalink_placeholder_filters(group_placeholder_values.keys)
+			allowed_filters: permalink_placeholder_filters(group_placeholder_values.keys),
+			unresolved: unresolved
 		)
 	end
 
@@ -376,7 +506,17 @@ class VariantExpander
 	# bound placeholders, and parsed sort instructions.
 	def finalise_variant_config!(variant_config, entry, grouped_permalink, group_placeholder_values, group_keys)
 		variant_config['filters'] = Utils.deep_copy(variant_config['filters']).merge(entry['filters'])
-		unless grouped_permalink.nil?
+		if grouped_permalink.nil?
+			# Internal group-index nodes without a grouped permalink part still
+			# need the page2 permalink extracted from the two-part definition.
+			if entry['group_index']
+				variant_config['permalink'] = split_grouped_permalink_definition(variant_config['permalink'])[1].to_s
+				variant_config['page_templates'] = apply_grouped_page2_permalink_template(
+					variant_config['page_templates'],
+					variant_config['permalink']
+				)
+			end
+		else
 			variant_config['permalink'] = grouped_permalink['page2_permalink'].to_s
 			variant_config['page_templates'] = apply_grouped_page2_permalink_template(
 				variant_config['page_templates'],
@@ -975,7 +1115,7 @@ class VariantExpander
 	end
 
 	# Resolves one scalar that has no later placeholder phase.
-	def resolve_group_placeholders(pattern, group_values, default_representation:, context:, allowed_filters: nil, unknown: Support::PlaceholderTemplate::UNKNOWN_ERROR)
+	def resolve_group_placeholders(pattern, group_values, default_representation:, context:, allowed_filters: nil, unknown: Support::PlaceholderTemplate::UNKNOWN_ERROR, unresolved: :error)
 		Utils.placeholder_template(
 			pattern,
 			allowed: group_values.keys,
@@ -985,7 +1125,7 @@ class VariantExpander
 		).render(
 			group_values,
 			default_representation: default_representation,
-			unresolved: :error
+			unresolved: unresolved
 		)
 	end
 
